@@ -43,7 +43,7 @@ export const EngineeringIntegrityPanel: React.FC<EngineeringIntegrityPanelProps>
             ·
           </span>
           <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            String Wt: {report.stringAirWeightKips} kips air / {report.buoyedWeightKips} kips buoyed
+            String Wt: {report.stringAirWeightKips} kips air / {report.buoyedWeightKips} kips buoyed ({report.fluidDensityPpg} ppg · BF {report.buoyancyFactor.toFixed(3)})
           </span>
         </div>
         <div className={`text-xs font-mono font-bold tabular-nums ${overall.textClass}`}>
@@ -55,7 +55,7 @@ export const EngineeringIntegrityPanel: React.FC<EngineeringIntegrityPanelProps>
         {report.checks.map((chk) => {
           const st = verdictStyle(chk.verdict);
           return (
-            <div key={chk.id} className="p-3.5 space-y-1">
+            <div key={chk.id} title={chk.detail} className="p-3.5 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                   {chk.title}
@@ -70,6 +70,11 @@ export const EngineeringIntegrityPanel: React.FC<EngineeringIntegrityPanelProps>
               <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 {chk.thresholdText}
               </div>
+              {chk.detail && (
+                <div className="text-[10px] leading-snug text-slate-500 dark:text-slate-400 line-clamp-2 pt-0.5 border-t border-slate-100 dark:border-slate-800/80">
+                  {chk.detail}
+                </div>
+              )}
             </div>
           );
         })}

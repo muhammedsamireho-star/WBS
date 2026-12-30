@@ -1687,7 +1687,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + slack-off or pick-up weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + slack-off or pick-up weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -1711,7 +1711,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + slack-off or pick-up weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + slack-off or pick-up weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -1735,7 +1735,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + tension or compression weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + tension or compression weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -1759,7 +1759,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + tension or compression weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + tension or compression weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -1783,7 +1783,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + tension or compression weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + tension or compression weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -1807,7 +1807,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + tension or compression weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + tension or compression weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -1831,7 +1831,7 @@ export const STANDARD_PACKER_CATALOG: StandardPackerSpec[] = [
     validationGrade: 'V3',
     settingMethod: 'Mechanical Set Retrievable (1/4-turn RH set · tension, compression, or neutral)',
     setPressurePsi: 'Not required (mechanical set)',
-    setWeightNote: '1/4-turn RH + tension or compression weight per Giant/Giant job sheet',
+    setWeightNote: '1/4-turn RH + tension or compression weight per Giant job sheet',
     releaseMethod: '1/4-turn Right-Hand release + upward pull (bypass equalizes before slips release)',
     releaseForceLbs: 'Rotation + straight pick-up (verify exact weight/overpull per Giant sheet)',
     releasePressurePsi: 'Equalize tubing/annulus ΔP via bypass before releasing',
@@ -5339,7 +5339,7 @@ function inferPackerSizeClass(description: string, maxOd?: string): 'small' | 'm
   if (desc.includes('9-5/8') || desc.includes('9 5/8') || desc.includes('9.625') || desc.includes('10-3/4')) {
     return 'large';
   }
-  if (desc.includes('7"') || desc.includes('7 ') || desc.includes('7×') || desc.includes('7x')) {
+  if (/(?:^|[^\d#./-])7(?:\s*(?:"|in\b|[×x]|-?5\/8)|\s+\d)/i.test(desc)) {
     return 'medium';
   }
   if (
@@ -5347,7 +5347,7 @@ function inferPackerSizeClass(description: string, maxOd?: string): 'small' | 'm
     desc.includes('5 1/2') ||
     desc.includes('5.5') ||
     desc.includes('4-1/2') ||
-    desc.includes('5"')
+    /(?:^|[^\d#./-])5(?:\s*(?:"|in\b|[×x])|\s+\d)/i.test(desc)
   ) {
     return 'small';
   }
@@ -5688,12 +5688,17 @@ export function resolvePackerOperationalInfo(row: {
   };
   const resolvedToolCode = row.toolCode ? legacyCodeMap[row.toolCode] ?? row.toolCode : undefined;
   const descLowerForMatch = (row.description || '').toLowerCase();
+  const hasNonGiantVendor =
+    (Boolean(row.vendor) && !/giant/i.test(row.vendor!)) ||
+    /halliburton|baker|slb|schlumberger|weatherford|nov\b|cameron|dril-quip/i.test(descLowerForMatch);
+
   const inferredSizePacker =
+    !hasNonGiantVendor &&
     (!row.packerProfile || row.packerProfile === 'hydraulic_retrievable') &&
     !/permanent|mechanical|hydrostatic|esp|bypass/i.test(descLowerForMatch)
       ? /9[\s-]*5\/8|9\.625/.test(descLowerForMatch)
         ? STANDARD_PACKER_CATALOG.find((p) => p.id === 'giant-item-41-hyd-958-312')
-        : /\b7\s*(?:"|in\b)/.test(descLowerForMatch)
+        : /(?:^|[^\d#./-])7\s*(?:"|in\b)/i.test(descLowerForMatch)
         ? STANDARD_PACKER_CATALOG.find((p) => p.id === 'giant-item-38-hyd-7-312')
         : undefined
       : undefined;
@@ -5702,10 +5707,14 @@ export function resolvePackerOperationalInfo(row: {
     (resolvedToolCode ? STANDARD_PACKER_CATALOG.find((p) => p.code === resolvedToolCode) : undefined) ??
     STANDARD_PACKER_CATALOG.find((p) => p.description === row.description) ??
     inferredSizePacker ??
-    STANDARD_PACKER_CATALOG.find(
-      (p) => p.packerProfile === row.packerProfile && p.minId === row.minId
-    ) ??
-    STANDARD_PACKER_CATALOG.find((p) => p.packerProfile === row.packerProfile);
+    (row.packerProfile && row.minId
+      ? STANDARD_PACKER_CATALOG.find(
+          (p) =>
+            p.packerProfile === row.packerProfile &&
+            p.minId === row.minId &&
+            (!row.vendor || (p.vendor ?? '').toLowerCase() === row.vendor.toLowerCase())
+        )
+      : undefined);
 
   const totalLengthFt =
     typeof row.lengthFt === 'number' && row.lengthFt > 0
@@ -5714,11 +5723,33 @@ export function resolvePackerOperationalInfo(row: {
       ? roundDimFt(matched.lengthFt)
       : 5.58;
 
-  const exactTop = row.topSubToTopSlipsFt ?? matched?.topSubToTopSlipsFt;
-  const exactMid = row.topSubToMidElementFt ?? matched?.topSubToMidElementFt;
-  const exactLow = row.topSubToLowerSlipsFt ?? matched?.topSubToLowerSlipsFt;
+  const lengthRatio =
+    matched?.lengthFt && matched.lengthFt > 0 && Math.abs(totalLengthFt - matched.lengthFt) > 0.01
+      ? totalLengthFt / matched.lengthFt
+      : 1;
+  const scaledFromCatalog = lengthRatio !== 1;
+
+  const exactTop =
+    typeof row.topSubToTopSlipsFt === 'number' && row.topSubToTopSlipsFt > 0
+      ? row.topSubToTopSlipsFt
+      : typeof matched?.topSubToTopSlipsFt === 'number' && matched.topSubToTopSlipsFt > 0
+      ? matched.topSubToTopSlipsFt * lengthRatio
+      : undefined;
+  const exactMid =
+    typeof row.topSubToMidElementFt === 'number' && row.topSubToMidElementFt > 0
+      ? row.topSubToMidElementFt
+      : typeof matched?.topSubToMidElementFt === 'number' && matched.topSubToMidElementFt > 0
+      ? matched.topSubToMidElementFt * lengthRatio
+      : undefined;
+  const exactLow =
+    typeof row.topSubToLowerSlipsFt === 'number' && row.topSubToLowerSlipsFt > 0
+      ? row.topSubToLowerSlipsFt
+      : typeof matched?.topSubToLowerSlipsFt === 'number' && matched.topSubToLowerSlipsFt > 0
+      ? matched.topSubToLowerSlipsFt * lengthRatio
+      : undefined;
 
   const hasAllExact =
+    !scaledFromCatalog &&
     typeof exactTop === 'number' &&
     exactTop > 0 &&
     typeof exactMid === 'number' &&
@@ -5727,18 +5758,30 @@ export function resolvePackerOperationalInfo(row: {
     exactLow > 0;
 
   // Proportional defaults match the standard 7" hydraulic packer layout (5.58 -> 1.03 / 1.80 / 3.92 ft)
-  const topSubToTopSlipsFt =
+  const topSubToTopSlipsFt = Math.min(
+    totalLengthFt,
     typeof exactTop === 'number' && exactTop > 0
       ? roundDimFt(exactTop)
-      : roundDimFt(totalLengthFt * 0.1846);
-  const topSubToMidElementFt =
-    typeof exactMid === 'number' && exactMid > 0
-      ? roundDimFt(exactMid)
-      : roundDimFt(totalLengthFt * 0.3226);
-  const topSubToLowerSlipsFt =
-    typeof exactLow === 'number' && exactLow > 0
-      ? roundDimFt(exactLow)
-      : roundDimFt(totalLengthFt * 0.7025);
+      : roundDimFt(totalLengthFt * 0.1846)
+  );
+  const topSubToMidElementFt = Math.min(
+    totalLengthFt,
+    Math.max(
+      topSubToTopSlipsFt,
+      typeof exactMid === 'number' && exactMid > 0
+        ? roundDimFt(exactMid)
+        : roundDimFt(totalLengthFt * 0.3226)
+    )
+  );
+  const topSubToLowerSlipsFt = Math.min(
+    totalLengthFt,
+    Math.max(
+      topSubToMidElementFt,
+      typeof exactLow === 'number' && exactLow > 0
+        ? roundDimFt(exactLow)
+        : roundDimFt(totalLengthFt * 0.7025)
+    )
+  );
 
   const setMethod = row.setMethod ?? matched?.settingMethod ?? 'Verify vendor setting procedure';
   const setPressurePsi = row.setPressurePsi ?? matched?.setPressurePsi ?? '—';

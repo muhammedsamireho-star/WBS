@@ -1169,8 +1169,29 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 </div>
               </div>
 
-              {/* Document Sign-Off & Revision (Printed on Sketch, PDF, Word & Excel) */}
-              <div className="mt-3 pt-3 border-t border-dashed border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {/* Document Sign-Off, Revision & Design Fluid Weight */}
+              <div className="mt-3 pt-3 border-t border-dashed border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Fluid Wt (ppg)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="6"
+                    max="22"
+                    value={model.header.fluidDensityPpg ?? 9.5}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      updateHeader(
+                        'fluidDensityPpg',
+                        Number.isFinite(val) && val > 0 ? val : 9.5
+                      );
+                    }}
+                    title="Completion / Kill Fluid Density (ppg) used for TVD hydrostatic pressure and buoyancy factor"
+                    className={`${inputBase} font-mono tabular-nums`}
+                  />
+                </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Prepared By

@@ -76,6 +76,7 @@ export interface EditableHeader {
   reviewedBy?: string;
   approvedBy?: string;
   revision?: string;
+  fluidDensityPpg?: number;
 }
 
 export interface EditablePumpSpecRow {

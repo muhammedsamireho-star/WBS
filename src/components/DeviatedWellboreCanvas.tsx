@@ -132,8 +132,10 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
     : 0;
   const maxTvd = Math.max(
     trajectory.tdTvdFt,
+    trajectory.maxTvdFt,
     sampleTrajectoryAtMd(trajectory, maxMd).tvdFt,
     activeStTraj ? activeStTraj.tdTvdFt : 0,
+    activeStTraj ? activeStTraj.maxTvdFt : 0,
     activeStTraj ? sampleTrajectoryAtMd(activeStTraj, stMaxMd).tvdFt : 0,
     500
   );
@@ -143,7 +145,9 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
     const rawMinVs = Math.min(
       0,
       trajectory.minVsFt,
-      activeStTraj ? activeStTraj.minVsFt : 0
+      sampleTrajectoryAtMd(trajectory, maxMd).vsFt,
+      activeStTraj ? activeStTraj.minVsFt : 0,
+      activeStTraj ? sampleTrajectoryAtMd(activeStTraj, stMaxMd).vsFt : 0
     );
     const rawMaxVs = Math.max(
       0,
@@ -276,9 +280,15 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
   const vsFirst = Math.ceil(vsMin / vsStep) * vsStep;
   for (let v = vsFirst; v <= vsMax; v += vsStep) vsTicks.push(Math.round(v));
 
+  // Sort casings outermost -> innermost by shoe depth so shallower strings are never overpainted
+  const sortedCasings = useMemo(
+    () => [...computed.casings].sort((a, b) => a.shoeDepthFt - b.shoeDepthFt),
+    [computed.casings]
+  );
+
   // Casing half-widths (px) outermost -> innermost
-  const casingCount = computed.casings.length;
-  const casingHalfWidths = computed.casings.map((_, idx) => {
+  const casingCount = sortedCasings.length;
+  const casingHalfWidths = sortedCasings.map((_, idx) => {
     if (casingCount <= 1) return 15;
     const maxW = 28;
     const minW = 14;
@@ -290,7 +300,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
   const getDevBoreHwAtMd = (mdFt: number): number =>
     getWellboreHalfWidthAtDepth(
       mdFt,
-      computed.casings,
+      sortedCasings,
       casingHalfWidths,
       computed.openHoles,
       prodHalfW
@@ -954,7 +964,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
                 {/* 1. Perforation zones render cleanly as casing-wall darts without shaded backdrop ribbons */}
 
                 {/* 2. CONCENTRIC CURVED CASINGS & LINERS + CEMENT + SHOES + LINER HANGERS */}
-                {computed.casings.map((csg, idx) => {
+                {sortedCasings.map((csg, idx) => {
                   const hw = casingHalfWidths[idx] ?? 14;
                   const prevHw = idx > 0 ? casingHalfWidths[idx - 1] ?? hw + 5 : hw + 5;
                   const runInfo = getCasingRunInfo(csg);
@@ -968,7 +978,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
                     sampleTrajectoryRange(trajectory, topMd, csg.shoeDepthFt, 90)
                   );
                   if (pts.length < 2) return null;
-                  const prevShoe = idx > 0 ? computed.casings[idx - 1].shoeDepthFt : 0;
+                  const prevShoe = idx > 0 ? sortedCasings[idx - 1].shoeDepthFt : 0;
                   const cementTopMd = runInfo.isLiner
                     ? topMd
                     : idx === casingCount - 1 && casingCount > 1
@@ -1076,7 +1086,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
                     const ohW = deepOh
                       ? computeOpenHoleHalfWidth(
                           deepOh.size,
-                          computed.casings,
+                          sortedCasings,
                           casingHalfWidths,
                           deepOh.topDepthFt,
                           deepOh.bottomDepthFt

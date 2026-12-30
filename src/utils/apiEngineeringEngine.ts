@@ -1,4 +1,4 @@
-import { ComputedCompletionModel } from '../types/completionState';
+import { ComputedCompletionModel, isItemOnSidetrack } from '../types/completionState';
 import { resolveToolDriftIdIn } from '../data/oilfieldCatalog';
 import { ComputedTrajectory, sampleTrajectoryAtMd } from './directionalSurvey';
 
@@ -32,6 +32,8 @@ export interface ApiEngineeringReport {
   prodCasingRating: TubularMechanicalRating | null;
   stringAirWeightKips: number;
   buoyedWeightKips: number;
+  fluidDensityPpg: number;
+  buoyancyFactor: number;
   driftClearanceIn: number | null;
   maxToolOdIn: number | null;
   prodCasingDriftIn: number | null;
@@ -43,6 +45,12 @@ export interface ApiEngineeringReport {
   liftZoneName: string | null;
   packerZoneDls: number | null;
   checks: IntegrityCheckItem[];
+}
+
+function worstVerdict(a: IntegrityVerdict, b: IntegrityVerdict): IntegrityVerdict {
+  if (a === 'FAIL' || b === 'FAIL') return 'FAIL';
+  if (a === 'WARN' || b === 'WARN') return 'WARN';
+  return 'PASS';
 }
 
 /**
@@ -238,7 +246,14 @@ export function evaluateWellboreIntegrity(
     });
   }
 
-  // 3. Tubing String Air & Buoyed Weight (assuming 8.9 ppg completion brine BF ≈ 0.864)
+  // 3. Tubing String Air & Buoyed Weight (configurable fluid density, default 9.5 ppg; steel = 65.45 ppg)
+  const rawFluidPpg = Number(computed.header.fluidDensityPpg);
+  const fluidDensityPpg =
+    Number.isFinite(rawFluidPpg) && rawFluidPpg >= 6 && rawFluidPpg <= 22
+      ? Number(rawFluidPpg.toFixed(2))
+      : 9.5;
+  const buoyancyFactor = Number(Math.max(0.5, 1 - fluidDensityPpg / 65.45).toFixed(3));
+
   const stringAirWeightLbs = computed.tubing.reduce((sum, row) => {
     if (row.kind === 'datum') return sum;
     if (row.kind === 'tubing') {
@@ -248,25 +263,39 @@ export function evaluateWellboreIntegrity(
     return sum + row.lengthFt * 14;
   }, 0);
   const stringAirWeightKips = Number((stringAirWeightLbs / 1000).toFixed(1));
-  const buoyedWeightKips = Number((stringAirWeightKips * 0.864).toFixed(1));
+  const buoyedWeightKips = Number((stringAirWeightKips * buoyancyFactor).toFixed(1));
 
-  // Estimate reservoir/hydrostatic design pressure at EOT / PBTD for realistic safety factor check
-  const hydrostaticAtCsgShoePsi = Math.round(
-    0.052 * 9.5 * (computed.prodCasing?.shoeDepthFt ?? computed.header.tdTvdFt)
+  // Compute hydrostatic design pressures using TRUE TVD (never MD!) from Minimum Curvature trajectory
+  const prodShoeMdFt = computed.prodCasing?.shoeDepthFt ?? computed.header.tdMdFt;
+  const prodShoeTvdFt =
+    trajectory.stations.length > 0 && prodShoeMdFt > 0
+      ? Math.round(sampleTrajectoryAtMd(trajectory, prodShoeMdFt).tvdFt)
+      : Math.round(computed.header.tdTvdFt || prodShoeMdFt);
+  const eotTvdFt =
+    trajectory.stations.length > 0 && computed.eotFt > 0
+      ? Math.round(sampleTrajectoryAtMd(trajectory, computed.eotFt).tvdFt)
+      : Math.round(Math.min(computed.eotFt, prodShoeTvdFt || computed.eotFt));
+
+  const hydrostaticAtCsgShoePsi = Math.round(0.052 * fluidDensityPpg * Math.max(0, prodShoeTvdFt));
+  const hydrostaticAtEotPsi = Math.round(0.052 * fluidDensityPpg * Math.max(0, eotTvdFt));
+  const designBurstLoadPsi = Math.round(
+    Math.max(2500, Math.max(hydrostaticAtEotPsi, hydrostaticAtCsgShoePsi) * 0.85)
   );
-  const designBurstLoadPsi = Math.round(Math.max(2500, hydrostaticAtCsgShoePsi * 0.85));
 
   if (tubingRating) {
     const sfBurst = tubingRating.burstPsi / Math.max(1, designBurstLoadPsi);
-    const sfTensile = tubingRating.bodyYieldKips / Math.max(1, stringAirWeightKips);
+    const sfTensile = tubingRating.bodyYieldKips / Math.max(0.1, stringAirWeightKips);
     const burstVerdict: IntegrityVerdict = sfBurst >= 1.25 ? 'PASS' : sfBurst >= 1.05 ? 'WARN' : 'FAIL';
+    const tensileVerdict: IntegrityVerdict =
+      sfTensile >= 1.5 ? 'PASS' : sfTensile >= 1.15 ? 'WARN' : 'FAIL';
+    const tbgVerdict = worstVerdict(burstVerdict, tensileVerdict);
     checks.push({
       id: 'tbg-burst-collapse',
       title: 'Tubing API 5CT Envelope',
       valueText: `Burst ${tubingRating.burstPsi.toLocaleString()} · Collapse ${tubingRating.collapsePsi.toLocaleString()} psi`,
-      thresholdText: `SF ${sfBurst.toFixed(2)}× · Axial ${sfTensile.toFixed(1)}× (${tubingRating.grade})`,
-      verdict: burstVerdict,
-      detail: `${tubingRating.odIn}" OD × ${tubingRating.wallIn}" WT (${tubingRating.collapseRegime} collapse) · Body Yield ${tubingRating.bodyYieldKips} kips vs ${stringAirWeightKips} kips air wt`,
+      thresholdText: `Burst SF ${sfBurst.toFixed(2)}× · Axial ${sfTensile.toFixed(1)}× (${tubingRating.grade})`,
+      verdict: tbgVerdict,
+      detail: `${tubingRating.odIn}" OD × ${tubingRating.wallIn}" WT (${tubingRating.collapseRegime}) · Yield ${tubingRating.bodyYieldKips}k vs ${stringAirWeightKips}k air (${buoyedWeightKips}k buoyed @ ${fluidDensityPpg} ppg)`,
     });
   }
 
@@ -278,9 +307,9 @@ export function evaluateWellboreIntegrity(
       id: 'csg-burst-collapse',
       title: 'Prod. Casing API 5C3',
       valueText: `Burst ${prodCasingRating.burstPsi.toLocaleString()} · Collapse ${prodCasingRating.collapsePsi.toLocaleString()} psi`,
-      thresholdText: `Collapse SF ${sfCollapse.toFixed(2)}× @ ${computed.prodCasing?.shoeDepthFt.toLocaleString()}'`,
+      thresholdText: `Collapse SF ${sfCollapse.toFixed(2)}× @ ${prodShoeTvdFt.toLocaleString()}' TVD`,
       verdict: csgVerdict,
-      detail: `${prodCasingRating.label} · ${prodCasingRating.collapseRegime} regime (${prodCasingRating.wallIn}" WT)`,
+      detail: `${prodCasingRating.label} · ${prodCasingRating.collapseRegime} (${prodCasingRating.wallIn}" WT) · ${hydrostaticAtCsgShoePsi.toLocaleString()} psi hyd @ ${prodShoeTvdFt.toLocaleString()}' TVD (${prodShoeMdFt.toLocaleString()}' MD, ${fluidDensityPpg} ppg)`,
     });
   }
 
@@ -371,25 +400,43 @@ export function evaluateWellboreIntegrity(
         : `Minimum-curvature survey evaluated across ${trajectory.stations.length} stations`,
   });
 
-  // 6. EOT Submergence & PBTD Barrier Clearance
-  const topBarrier =
-    computed.barriers.length > 0
-      ? Math.min(...computed.barriers.map((b) => b.topDepthFt))
-      : computed.header.pbtdFt;
-  const eotAboveBarrier = topBarrier - computed.eotFt;
-  const barrierVerdict: IntegrityVerdict =
-    eotAboveBarrier >= 50 ? 'PASS' : eotAboveBarrier >= 0 ? 'WARN' : 'FAIL';
-  checks.push({
-    id: 'eot-barrier',
-    title: 'EOT & Barrier Clearance',
-    valueText: `${eotAboveBarrier.toLocaleString()}' above top plug`,
-    thresholdText:
-      computed.espSubmergenceFt !== null
-        ? `${computed.espSubmergenceFt.toLocaleString()}' above producing perf`
-        : `PBTD ${computed.header.pbtdFt.toLocaleString()}' MD`,
-    verdict: barrierVerdict,
-    detail: `EOT ${computed.eotFt.toLocaleString()}' MD vs Top Barrier / PBTD ${topBarrier.toLocaleString()}' MD`,
-  });
+  // 6. EOT Submergence & PBTD Barrier Clearance (exclude in-tubing plugs and sidetrack barriers)
+  const hasDownholeString = computed.tubing.some((t) => t.kind !== 'datum');
+  const casingBarriers = computed.barriers.filter(
+    (b) => b.kind !== 'tubing_plug' && !isItemOnSidetrack(b.branch, computed.sidetrack)
+  );
+  const hasDownholeStop = casingBarriers.length > 0 || computed.header.pbtdFt > 0;
+  if (!hasDownholeString || !hasDownholeStop) {
+    checks.push({
+      id: 'eot-barrier',
+      title: 'EOT & Barrier Clearance',
+      valueText: !hasDownholeString ? 'Pending tubing string' : 'Pending PBTD / casing plug',
+      thresholdText: `EOT ${computed.eotFt.toLocaleString()}' MD · PBTD ${computed.header.pbtdFt.toLocaleString()}' MD`,
+      verdict: 'PASS',
+      detail: 'Add completion joints and PBTD / casing barriers to verify downhole EOT clearance',
+    });
+  } else {
+    const topBarrier =
+      casingBarriers.length > 0
+        ? Math.min(...casingBarriers.map((b) => b.topDepthFt))
+        : computed.header.pbtdFt;
+    const eotAboveBarrier = topBarrier - computed.eotFt;
+    const barrierVerdict: IntegrityVerdict =
+      eotAboveBarrier >= 50 ? 'PASS' : eotAboveBarrier >= 0 ? 'WARN' : 'FAIL';
+    checks.push({
+      id: 'eot-barrier',
+      title: 'EOT & Barrier Clearance',
+      valueText: `${eotAboveBarrier.toLocaleString()}' above ${casingBarriers.length > 0 ? 'top casing plug' : 'PBTD'}`,
+      thresholdText:
+        computed.espSubmergenceFt !== null
+          ? `${computed.espSubmergenceFt.toLocaleString()}' above producing perf`
+          : `PBTD ${computed.header.pbtdFt.toLocaleString()}' MD`,
+      verdict: barrierVerdict,
+      detail: `EOT ${computed.eotFt.toLocaleString()}' MD (${eotTvdFt.toLocaleString()}' TVD) vs ${
+        casingBarriers.length > 0 ? 'Top Casing Barrier' : 'PBTD'
+      } ${topBarrier.toLocaleString()}' MD`,
+    });
+  }
 
   const overallVerdict: IntegrityVerdict = checks.some((c) => c.verdict === 'FAIL')
     ? 'FAIL'
@@ -403,6 +450,8 @@ export function evaluateWellboreIntegrity(
     prodCasingRating,
     stringAirWeightKips,
     buoyedWeightKips,
+    fluidDensityPpg,
+    buoyancyFactor,
     driftClearanceIn,
     maxToolOdIn: largestTool ? largestTool.od : null,
     prodCasingDriftIn: Number.isFinite(prodCasingDriftIn) ? prodCasingDriftIn : null,

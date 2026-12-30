@@ -49,6 +49,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**'],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
@@ -105,6 +106,11 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          // Strip unused chat upload attachments copied from public/assets/aistudio
+          const unusedUploadDir = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(unusedUploadDir)) {
+            fs.rmSync(unusedUploadDir, {recursive: true, force: true});
           }
         },
       },

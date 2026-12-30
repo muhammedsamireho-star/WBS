@@ -6,7 +6,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -43,13 +42,32 @@ export interface CloudApiStandardRecord {
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 
+function fnv1aHash36(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36).padStart(7, '0');
+}
+
 export function sanitizeDocumentId(raw: string, prefix: string): string {
-  const cleaned = raw
-    .trim()
+  const normalized = raw.trim().normalize('NFC');
+  const cleaned = normalized
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 96);
-  const candidate = cleaned ? `${prefix}_${cleaned}` : `${prefix}_${Date.now()}`;
+  const hasNonAscii = /[^\x20-\x7E]/.test(normalized);
+
+  let candidate: string;
+  if (cleaned && !hasNonAscii) {
+    candidate = `${prefix}_${cleaned}`;
+  } else if (normalized) {
+    const hash = fnv1aHash36(normalized.toLowerCase());
+    candidate = cleaned ? `${prefix}_${cleaned.slice(0, 48)}_${hash}` : `${prefix}_u_${hash}`;
+  } else {
+    candidate = `${prefix}_${Date.now()}`;
+  }
   return VALID_ID_REGEX.test(candidate) ? candidate.slice(0, 128) : `${prefix}_${Date.now()}`;
 }
 
@@ -124,27 +142,28 @@ export function subscribeUserWells(
   const q = query(
     collection(db, 'users', uid, 'wells'),
     where('ownerId', '==', uid),
-    orderBy('updatedAt', 'desc'),
     limit(50)
   );
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: CloudWellRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: String(data.id ?? d.id),
-          ownerId: String(data.ownerId ?? uid),
-          name: String(data.name ?? 'Untitled Well'),
-          field: String(data.field ?? ''),
-          well: String(data.well ?? ''),
-          activeLiftType: (data.activeLiftType ?? 'ESP') as ComputedCompletionModel['activeLiftType'],
-          tdMdFt: Number(data.tdMdFt ?? 0),
-          model: data.model as CompletionModel,
-          updatedAtIso: timestampToIso(data.updatedAt),
-        };
-      });
+      const list: CloudWellRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id ?? d.id),
+            ownerId: String(data.ownerId ?? uid),
+            name: String(data.name ?? 'Untitled Well'),
+            field: String(data.field ?? ''),
+            well: String(data.well ?? ''),
+            activeLiftType: (data.activeLiftType ?? 'ESP') as ComputedCompletionModel['activeLiftType'],
+            tdMdFt: Number(data.tdMdFt ?? 0),
+            model: data.model as CompletionModel,
+            updatedAtIso: timestampToIso(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
       onData(list);
     },
     (error) => {
@@ -234,25 +253,26 @@ export function subscribeUserApiStandards(
   const q = query(
     collection(db, 'users', uid, 'standards'),
     where('ownerId', '==', uid),
-    orderBy('updatedAt', 'desc'),
     limit(100)
   );
 
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: CloudApiStandardRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: String(data.id ?? d.id),
-          ownerId: String(data.ownerId ?? uid),
-          category: (data.category ?? 'tubing') as CustomStandardCategory,
-          code: String(data.code ?? ''),
-          label: String(data.label ?? ''),
-          spec: (data.spec ?? {}) as Record<string, string | number | boolean>,
-          updatedAtIso: timestampToIso(data.updatedAt),
-        };
-      });
+      const list: CloudApiStandardRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id ?? d.id),
+            ownerId: String(data.ownerId ?? uid),
+            category: (data.category ?? 'tubing') as CustomStandardCategory,
+            code: String(data.code ?? ''),
+            label: String(data.label ?? ''),
+            spec: (data.spec ?? {}) as Record<string, string | number | boolean>,
+            updatedAtIso: timestampToIso(data.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
       onData(list);
     },
     (error) => {
@@ -334,24 +354,25 @@ export async function fetchCloudWellsOnce(uid: string): Promise<CloudWellRecord[
     const q = query(
       collection(db, 'users', uid, 'wells'),
       where('ownerId', '==', uid),
-      orderBy('updatedAt', 'desc'),
       limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: String(data.id ?? d.id),
-        ownerId: String(data.ownerId ?? uid),
-        name: String(data.name ?? 'Untitled Well'),
-        field: String(data.field ?? ''),
-        well: String(data.well ?? ''),
-        activeLiftType: (data.activeLiftType ?? 'ESP') as ComputedCompletionModel['activeLiftType'],
-        tdMdFt: Number(data.tdMdFt ?? 0),
-        model: data.model as CompletionModel,
-        updatedAtIso: timestampToIso(data.updatedAt),
-      };
-    });
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id ?? d.id),
+          ownerId: String(data.ownerId ?? uid),
+          name: String(data.name ?? 'Untitled Well'),
+          field: String(data.field ?? ''),
+          well: String(data.well ?? ''),
+          activeLiftType: (data.activeLiftType ?? 'ESP') as ComputedCompletionModel['activeLiftType'],
+          tdMdFt: Number(data.tdMdFt ?? 0),
+          model: data.model as CompletionModel,
+          updatedAtIso: timestampToIso(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAtIso.localeCompare(a.updatedAtIso));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

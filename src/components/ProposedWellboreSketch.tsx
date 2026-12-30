@@ -126,9 +126,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const sketchStageRef = useRef<HTMLDivElement | null>(null);
 
   const [model, setModelRaw] = useState<CompletionModel>(() => createBlankCompletionModel());
+  const modelRef = useRef<CompletionModel>(model);
+  modelRef.current = model;
   const historyPastRef = useRef<CompletionModel[]>([]);
   const historyFutureRef = useRef<CompletionModel[]>([]);
   const lastHistoryPushRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
+  const lastExportUrlRef = useRef<string | null>(null);
   const [historyMeta, setHistoryMeta] = useState<{ canUndo: boolean; canRedo: boolean }>({
     canUndo: false,
     canRedo: false,
@@ -141,35 +145,63 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     });
   }, []);
 
+  const showToast = useCallback((msg: string, durationMs = 2400) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setSaveToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setSaveToast(null);
+      toastTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  // Clean up pending toast timer & active export Blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (lastExportUrlRef.current) {
+        URL.revokeObjectURL(lastExportUrlRef.current);
+        lastExportUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const setModel = useCallback<React.Dispatch<React.SetStateAction<CompletionModel>>>(
     (action) => {
-      setModelRaw((prev) => {
-        const next =
-          typeof action === 'function'
-            ? (action as (p: CompletionModel) => CompletionModel)(prev)
-            : action;
-        if (next === prev) return prev;
-        const now = Date.now();
-        const structuralChange =
-          prev.tubing.length !== next.tubing.length ||
-          prev.casings.length !== next.casings.length ||
-          prev.perforations.length !== next.perforations.length ||
-          prev.barriers.length !== next.barriers.length ||
-          prev.survey.length !== next.survey.length ||
-          Boolean(prev.sidetrack?.enabled) !== Boolean(next.sidetrack?.enabled) ||
-          prev.header.well !== next.header.well;
-        if (
-          historyPastRef.current.length === 0 ||
-          structuralChange ||
-          now - lastHistoryPushRef.current > 450
-        ) {
-          historyPastRef.current = [...historyPastRef.current.slice(-44), prev];
-          lastHistoryPushRef.current = now;
-        }
-        historyFutureRef.current = [];
-        syncHistoryMeta();
-        return next;
-      });
+      const prev = modelRef.current;
+      const next =
+        typeof action === 'function'
+          ? (action as (p: CompletionModel) => CompletionModel)(prev)
+          : action;
+      if (next === prev) return;
+
+      const now = Date.now();
+      const structuralChange =
+        prev.tubing.length !== next.tubing.length ||
+        prev.casings.length !== next.casings.length ||
+        prev.perforations.length !== next.perforations.length ||
+        prev.barriers.length !== next.barriers.length ||
+        prev.survey.length !== next.survey.length ||
+        Boolean(prev.sidetrack?.enabled) !== Boolean(next.sidetrack?.enabled) ||
+        prev.header.well !== next.header.well;
+
+      if (
+        historyPastRef.current.length === 0 ||
+        structuralChange ||
+        now - lastHistoryPushRef.current > 450
+      ) {
+        historyPastRef.current = [...historyPastRef.current.slice(-44), prev];
+        lastHistoryPushRef.current = now;
+      }
+      historyFutureRef.current = [];
+      modelRef.current = next;
+      setModelRaw(next);
+      syncHistoryMeta();
     },
     [syncHistoryMeta]
   );
@@ -178,29 +210,25 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     if (historyPastRef.current.length === 0) return;
     const prevSnapshot = historyPastRef.current[historyPastRef.current.length - 1];
     historyPastRef.current = historyPastRef.current.slice(0, -1);
-    setModelRaw((curr) => {
-      historyFutureRef.current = [curr, ...historyFutureRef.current.slice(0, 44)];
-      return prevSnapshot;
-    });
+    historyFutureRef.current = [modelRef.current, ...historyFutureRef.current.slice(0, 44)];
     lastHistoryPushRef.current = 0;
+    modelRef.current = prevSnapshot;
+    setModelRaw(prevSnapshot);
     syncHistoryMeta();
-    setSaveToast('Undid last change');
-    window.setTimeout(() => setSaveToast(null), 1500);
-  }, [syncHistoryMeta]);
+    showToast('Undid last change', 1500);
+  }, [syncHistoryMeta, showToast]);
 
   const handleRedo = useCallback(() => {
     if (historyFutureRef.current.length === 0) return;
     const nextSnapshot = historyFutureRef.current[0];
     historyFutureRef.current = historyFutureRef.current.slice(1);
-    setModelRaw((curr) => {
-      historyPastRef.current = [...historyPastRef.current.slice(-44), curr];
-      return nextSnapshot;
-    });
+    historyPastRef.current = [...historyPastRef.current.slice(-44), modelRef.current];
     lastHistoryPushRef.current = 0;
+    modelRef.current = nextSnapshot;
+    setModelRaw(nextSnapshot);
     syncHistoryMeta();
-    setSaveToast('Redid change');
-    window.setTimeout(() => setSaveToast(null), 1500);
-  }, [syncHistoryMeta]);
+    showToast('Redid change', 1500);
+  }, [syncHistoryMeta, showToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1228,25 +1256,31 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           ),
         };
       }
+      const newHanger = {
+        id: `tbg-hanger-${Date.now()}`,
+        itemNo: '1',
+        joints: '1',
+        description: spec.description,
+        minId: spec.minId,
+        maxOd: spec.maxOd,
+        driftId: computedDrift,
+        lengthFt: 1,
+        kind: 'hanger' as const,
+        colorHex: '475569',
+        hangerType: spec.hangerType,
+      };
+      if (prev.tubing.length === 0) {
+        return { ...prev, tubing: [newHanger] };
+      }
+      if (prev.tubing[0].kind === 'datum') {
+        return {
+          ...prev,
+          tubing: [prev.tubing[0], newHanger, ...prev.tubing.slice(1)],
+        };
+      }
       return {
         ...prev,
-        tubing: [
-          prev.tubing[0],
-          {
-            id: `tbg-hanger-${Date.now()}`,
-            itemNo: '1',
-            joints: '1',
-            description: spec.description,
-            minId: spec.minId,
-            maxOd: spec.maxOd,
-            driftId: computedDrift,
-            lengthFt: 1,
-            kind: 'hanger',
-            colorHex: '475569',
-            hangerType: spec.hangerType,
-          },
-          ...prev.tubing.slice(1),
-        ],
+        tubing: [newHanger, ...prev.tubing],
       };
     });
     setSaveToast(`Updated Hanger → ${spec.code}`);
@@ -1398,9 +1432,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-    setSaveToast(`Exported Well_${safeWell}.wbs.json to share`);
-    window.setTimeout(() => setSaveToast(null), 2600);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    showToast(`Exported Well_${safeWell}.wbs.json to share`, 2600);
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1412,31 +1445,55 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         const parsed = JSON.parse(String(reader.result));
         const blank = createBlankCompletionModel();
         if (parsed && parsed.header && Array.isArray(parsed.tubing) && Array.isArray(parsed.casings)) {
-          setModel({
-            ...blank,
-            ...parsed,
+          const sanitizedPumpSpecs =
+            parsed.pumpSpecs && typeof parsed.pumpSpecs === 'object'
+              ? {
+                  ...blank.pumpSpecs,
+                  ...parsed.pumpSpecs,
+                  rows: Array.isArray(parsed.pumpSpecs.rows) ? parsed.pumpSpecs.rows : [],
+                }
+              : blank.pumpSpecs;
+
+          const sanitizedModel: CompletionModel = {
             header: {
               ...blank.header,
               ...parsed.header,
             },
             labels: {
               ...blank.labels,
-              ...(parsed.labels ?? {}),
+              ...(parsed.labels && typeof parsed.labels === 'object' ? parsed.labels : {}),
             },
-            barriers: Array.isArray(parsed.barriers) ? parsed.barriers : [],
+            tubing: parsed.tubing,
+            casings: parsed.casings,
+            openHoles: Array.isArray(parsed.openHoles) ? parsed.openHoles : blank.openHoles,
             perforations: Array.isArray(parsed.perforations) ? parsed.perforations : [],
+            barriers: Array.isArray(parsed.barriers) ? parsed.barriers : [],
             survey: Array.isArray(parsed.survey) ? parsed.survey : blank.survey,
-            sidetrack: parsed.sidetrack ?? undefined,
-          });
-          setSaveToast(`Loaded ${parsed.header.well || file.name}`);
-          window.setTimeout(() => setSaveToast(null), 2600);
+            vsAzimuthMode: parsed.vsAzimuthMode === 'manual' ? 'manual' : 'auto',
+            vsAzimuthDeg: Number.isFinite(Number(parsed.vsAzimuthDeg))
+              ? Number(parsed.vsAzimuthDeg)
+              : blank.vsAzimuthDeg,
+            pumpSpecs: sanitizedPumpSpecs,
+            calloutOverrides:
+              parsed.calloutOverrides && typeof parsed.calloutOverrides === 'object'
+                ? parsed.calloutOverrides
+                : undefined,
+            sidetrack:
+              parsed.sidetrack && typeof parsed.sidetrack === 'object'
+                ? {
+                    ...parsed.sidetrack,
+                    survey: Array.isArray(parsed.sidetrack.survey) ? parsed.sidetrack.survey : [],
+                    casings: Array.isArray(parsed.sidetrack.casings) ? parsed.sidetrack.casings : [],
+                  }
+                : undefined,
+          };
+          setModel(sanitizedModel);
+          showToast(`Loaded ${sanitizedModel.header.well || file.name}`, 2600);
         } else {
-          setSaveToast('File is not a valid WBS well JSON');
-          window.setTimeout(() => setSaveToast(null), 2800);
+          showToast('File is not a valid WBS well JSON', 2800);
         }
       } catch {
-        setSaveToast('Invalid JSON file');
-        window.setTimeout(() => setSaveToast(null), 2500);
+        showToast('Invalid JSON file', 2500);
       }
     };
     reader.readAsText(file);
@@ -1447,9 +1504,12 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     sketchMode === 'deviated' ? deviatedSvgRef.current : svgRef.current;
 
   const notifyExport = (label: string, filename: string, url: string) => {
+    if (lastExportUrlRef.current && lastExportUrlRef.current !== url) {
+      URL.revokeObjectURL(lastExportUrlRef.current);
+    }
+    lastExportUrlRef.current = url;
     setLastExport({ label, filename, url });
-    setSaveToast(`${label} ready`);
-    window.setTimeout(() => setSaveToast(null), 2800);
+    showToast(`${label} ready`, 2800);
   };
 
   const handleDownloadEditableHtml = () => {
@@ -3104,16 +3164,26 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                             />
                           )}
                         </g>
-                        <text
-                          x={Math.min(444, bpPt.sx + bpPt.nx * (barHw + 10) + 2)}
-                          y={bpPt.sy + bpPt.ny * (barHw + 10) - 4}
-                          className="font-mono"
-                          fontSize="7.8"
-                          fontWeight="800"
-                          fill="#0F172A"
-                        >
-                          {bar.label.slice(0, 18)}
-                        </text>
+                        {(() => {
+                          const rawLblX = bpPt.sx + bpPt.nx * (barHw + 10) + 2;
+                          const alignEnd = rawLblX > 350;
+                          const clampedX = alignEnd
+                            ? Math.min(436, Math.max(85, rawLblX))
+                            : Math.min(350, Math.max(30, rawLblX));
+                          return (
+                            <text
+                              x={clampedX}
+                              y={bpPt.sy + bpPt.ny * (barHw + 10) - 4}
+                              textAnchor={alignEnd ? 'end' : 'start'}
+                              className="font-mono"
+                              fontSize="7.8"
+                              fontWeight="800"
+                              fill="#0F172A"
+                            >
+                              {bar.label.slice(0, 18)}
+                            </text>
+                          );
+                        })()}
                       </g>
                     );
                   })}
@@ -3162,7 +3232,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                         <line x1={-14} y1="0" x2={14} y2="0" stroke="#0F172A" strokeWidth="2.4" />
                       </g>
                       <text
-                        x={Math.min(436, stTdPt.sx + 6)}
+                        x={Math.min(395, Math.max(60, stTdPt.sx + 6))}
                         y={Math.min(bottomY - 2, stTdPt.sy + 14)}
                         textAnchor="middle"
                         className="font-mono"

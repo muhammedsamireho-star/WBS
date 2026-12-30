@@ -25,28 +25,70 @@ const MIME_TYPES = {
 let server = null;
 let mainWindow = null;
 
+const PREFERRED_PORT = 48273;
+
 function startStaticServer(distDir) {
+  const rootDir = path.resolve(distDir);
+  const rootPrefix = rootDir.endsWith(path.sep) ? rootDir : rootDir + path.sep;
+
   return new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
-      const urlPath = (req.url || '/').split('?')[0];
-      let relPath = decodeURIComponent(urlPath === '/' ? '/index.html' : urlPath);
-      relPath = relPath.replace(/^(\.\.[/\\])+/, '');
-      let filePath = path.join(distDir, relPath);
+      const rawUrlPath = (req.url || '/').split('?')[0];
+      let relPath;
+      try {
+        relPath = decodeURIComponent(rawUrlPath === '/' ? '/index.html' : rawUrlPath);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
+
+      if (relPath.includes('\0')) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
+
+      const normalizedRel = relPath.startsWith('/') ? '.' + relPath : './' + relPath;
+      let filePath = path.resolve(rootDir, normalizedRel);
+
+      if (filePath !== rootDir && !filePath.startsWith(rootPrefix)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
 
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-        filePath = path.join(distDir, 'index.html');
+        filePath = path.join(rootDir, 'index.html');
       }
 
       const ext = path.extname(filePath).toLowerCase();
       res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-      fs.createReadStream(filePath).pipe(res);
+      const stream = fs.createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        }
+        res.end('Internal Server Error');
+      });
+      stream.pipe(res);
     });
 
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
+    const onListening = () => {
       const address = srv.address();
       resolve({ server: srv, port: address.port });
+    };
+
+    srv.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', onListening);
+      } else {
+        reject(err);
+      }
     });
+
+    srv.listen(PREFERRED_PORT, '127.0.0.1', onListening);
   });
 }
 
@@ -69,6 +111,7 @@ async function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
     },
   });
 

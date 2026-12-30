@@ -26,6 +26,7 @@ export interface ComputedTrajectory {
   vsAzimuthDeg: number;
   tdMdFt: number;
   tdTvdFt: number;
+  maxTvdFt: number;
   maxIncDeg: number;
   maxIncMdFt: number;
   maxDlsDegPer100Ft: number;
@@ -43,6 +44,10 @@ export interface ComputedTrajectory {
   minEastFt: number;
   maxEastFt: number;
   isSignificantlyDeviated: boolean;
+  /** Optional VS tie-in anchor so sidetracks project seamlessly from parent window VS */
+  vsOriginVsFt?: number;
+  vsOriginNorthFt?: number;
+  vsOriginEastFt?: number;
 }
 
 export interface TrajectorySample {
@@ -100,8 +105,11 @@ function minCurvatureDelta(
   );
   const beta = Math.acos(cosBeta);
 
-  // Ratio factor RF = (2 / beta) * tan(beta / 2)
-  const rf = beta > 1e-7 ? (2 / beta) * Math.tan(beta / 2) : 1;
+  // Ratio factor RF = (2 / beta) * tan(beta / 2); guard near 0 and near PI to prevent NaN/Infinity
+  const rf =
+    beta > 1e-7 && beta < Math.PI - 1e-5
+      ? (2 / beta) * Math.tan(beta / 2)
+      : 1;
 
   const halfMdRf = (dMd / 2) * rf;
   const dTvd = halfMdRf * (Math.cos(i1) + Math.cos(i2));
@@ -215,6 +223,7 @@ export function computeMinimumCurvatureTrajectory(
   let maxDlsDegPer100Ft = 0;
   let maxDlsMdFt = 0;
   let kopMdFt: number | null = null;
+  let maxTvdFt = 0;
   let minVsFt = 0;
   let maxVsFt = 0;
   let minNorthFt = 0;
@@ -235,6 +244,7 @@ export function computeMinimumCurvatureTrajectory(
     if (kopMdFt === null && st.incDeg >= 2.0 && idx > 0) {
       kopMdFt = temp[idx - 1].mdFt;
     }
+    maxTvdFt = Math.max(maxTvdFt, st.tvdFt);
     minVsFt = Math.min(minVsFt, vsFt);
     maxVsFt = Math.max(maxVsFt, vsFt);
     minNorthFt = Math.min(minNorthFt, st.northFt);
@@ -251,6 +261,7 @@ export function computeMinimumCurvatureTrajectory(
     vsAzimuthDeg: resolvedVsAzi,
     tdMdFt: bottom.mdFt,
     tdTvdFt: bottom.tvdFt,
+    maxTvdFt,
     maxIncDeg,
     maxIncMdFt,
     maxDlsDegPer100Ft,
@@ -438,7 +449,8 @@ export function computeSidetrackTrajectory(
   let maxDlsMdFt = tieMd;
   let kopMdFt: number | null = tieMd;
 
-  const firstVs = north * Math.cos(vsRad) + east * Math.sin(vsRad);
+  let maxTvdFt = tie.tvdFt;
+  const firstVs = tie.vsFt;
   let minVsFt = firstVs;
   let maxVsFt = firstVs;
   let minNorthFt = north;
@@ -465,7 +477,11 @@ export function computeSidetrackTrajectory(
       east += delta.dEast;
       dls = delta.dls;
     }
-    const vsFt = north * Math.cos(vsRad) + east * Math.sin(vsRad);
+    // Anchor sidetrack VS to the parent tie-in point so switching VS azimuth on near-vertical parents never detaches the window
+    const vsFt =
+      tie.vsFt +
+      (north - tie.northFt) * Math.cos(vsRad) +
+      (east - tie.eastFt) * Math.sin(vsRad);
     const closureDist = Math.hypot(north, east);
     const closureAzi =
       closureDist > 0.01 ? normalizeAzimuth(Math.atan2(east, north) * RAD2DEG) : 0;
@@ -478,6 +494,7 @@ export function computeSidetrackTrajectory(
       maxDlsDegPer100Ft = dls;
       maxDlsMdFt = cur.mdFt;
     }
+    maxTvdFt = Math.max(maxTvdFt, tvd);
     minVsFt = Math.min(minVsFt, vsFt);
     maxVsFt = Math.max(maxVsFt, vsFt);
     minNorthFt = Math.min(minNorthFt, north);
@@ -507,6 +524,7 @@ export function computeSidetrackTrajectory(
     vsAzimuthDeg: vsAzi,
     tdMdFt: bottom.mdFt,
     tdTvdFt: bottom.tvdFt,
+    maxTvdFt,
     maxIncDeg,
     maxIncMdFt,
     maxDlsDegPer100Ft,
@@ -524,6 +542,9 @@ export function computeSidetrackTrajectory(
     minEastFt,
     maxEastFt,
     isSignificantlyDeviated: maxIncDeg >= 2.5 || bottom.closureDistFt >= 80,
+    vsOriginVsFt: tie.vsFt,
+    vsOriginNorthFt: tie.northFt,
+    vsOriginEastFt: tie.eastFt,
   };
 }
 
@@ -560,6 +581,12 @@ export function sampleTrajectoryAtMd(
     };
   }
 
+  const vsOriginVs = traj.vsOriginVsFt ?? 0;
+  const vsOriginN = traj.vsOriginNorthFt ?? 0;
+  const vsOriginE = traj.vsOriginEastFt ?? 0;
+  const projectVs = (n: number, e: number) =>
+    vsOriginVs + (n - vsOriginN) * Math.cos(vsRad) + (e - vsOriginE) * Math.sin(vsRad);
+
   const md = Math.max(0, targetMdFt);
 
   // Beyond last survey station: project straight along final inclination & azimuth
@@ -571,7 +598,7 @@ export function sampleTrajectoryAtMd(
     const tvd = last.tvdFt + extra * Math.cos(iRad);
     const north = last.northFt + extra * Math.sin(iRad) * Math.cos(aRad);
     const east = last.eastFt + extra * Math.sin(iRad) * Math.sin(aRad);
-    const vs = north * Math.cos(vsRad) + east * Math.sin(vsRad);
+    const vs = projectVs(north, east);
     const tTvdRaw = Math.cos(iRad);
     const tVsRaw =
       Math.sin(iRad) * Math.cos(aRad) * Math.cos(vsRad) +
@@ -623,7 +650,7 @@ export function sampleTrajectoryAtMd(
   const tvdFt = s1.tvdFt + delta.dTvd;
   const northFt = s1.northFt + delta.dNorth;
   const eastFt = s1.eastFt + delta.dEast;
-  const vsFt = northFt * Math.cos(vsRad) + eastFt * Math.sin(vsRad);
+  const vsFt = projectVs(northFt, eastFt);
 
   const iRad = incDeg * DEG2RAD;
   const aRad = aziDeg * DEG2RAD;
@@ -705,13 +732,58 @@ export function parseDeviationSurveyText(rawText: string): {
   let aziCol = 2;
   let detectedHeader = false;
 
-  const splitLineTokens = (line: string): string[] => {
-    let cleaned = line.trim();
-    while (/(\d),(\d{3})(?!\d)/.test(cleaned)) {
-      cleaned = cleaned.replace(/(\d),(\d{3})(?!\d)/g, '$1$2');
+  const stripThousandsCommas = (s: string): string => {
+    let out = s;
+    while (/(\d),(\d{3})(?!\d)/.test(out)) {
+      out = out.replace(/(\d),(\d{3})(?!\d)/g, '$1$2');
     }
-    if (/[\t;]/.test(cleaned)) return cleaned.split(/[\t;]+/).map((s) => s.trim());
-    if (cleaned.includes(',')) return cleaned.split(',').map((s) => s.trim());
+    return out;
+  };
+
+  const parseCsvRow = (line: string): string[] => {
+    const tokens: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        tokens.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    tokens.push(cur.trim());
+    return tokens;
+  };
+
+  const splitLineTokens = (line: string): string[] => {
+    const cleaned = line.trim();
+    // 1. Tab or semicolon delimited (Excel copy-paste / European CSV): safe to strip thousands commas per token
+    if (/[\t;]/.test(cleaned)) {
+      return cleaned.split(/[\t;]+/).map((s) => stripThousandsCommas(s.trim()));
+    }
+    // 2. Comma present: distinguish true CSV ("4000,38.5,125" or "\"1,500\",38.5,125")
+    //    from whitespace-delimited columns containing thousands commas ("1,500   38.5   125")
+    if (cleaned.includes(',')) {
+      const csvTokens = parseCsvRow(cleaned);
+      const looksLikeWhitespaceWithThousands =
+        !cleaned.includes('"') &&
+        csvTokens.some((tok) => /^\d{3}\s+\d/.test(tok));
+      if (!looksLikeWhitespaceWithThousands && csvTokens.length >= 2) {
+        // Inside already-split CSV tokens, any remaining comma came from a quoted value like "1,500"
+        return csvTokens.map((tok) => stripThousandsCommas(tok));
+      }
+      return stripThousandsCommas(cleaned).split(/\s+/).map((s) => s.trim());
+    }
+    // 3. Space-delimited
     return cleaned.split(/\s+/).map((s) => s.trim());
   };
 

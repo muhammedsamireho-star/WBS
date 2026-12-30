@@ -45,7 +45,6 @@ function triggerBlobDownload(blob: Blob, filename: string): string {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
   return url;
 }
 
@@ -91,6 +90,16 @@ export function serializeSvgElement(
   return { svgText, width, height };
 }
 
+function clampCanvasScale(width: number, height: number, requestedScale: number): number {
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const MAX_DIM = 16384;
+  const MAX_PIXELS = 15_500_000; // Safe margin below iOS Safari's ~16.7M canvas pixel ceiling
+  const maxByDim = Math.min(MAX_DIM / safeW, MAX_DIM / safeH);
+  const maxByArea = Math.sqrt(MAX_PIXELS / (safeW * safeH));
+  return Math.max(0.5, Math.min(requestedScale, maxByDim, maxByArea));
+}
+
 export async function renderSvgElementToImage(
   svg: SVGSVGElement,
   scale = 2.5,
@@ -98,6 +107,7 @@ export async function renderSvgElementToImage(
   quality = 0.96
 ): Promise<RasterizedImage> {
   const { svgText, width, height } = serializeSvgElement(svg);
+  const safeScale = clampCanvasScale(width, height, scale);
   const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
 
@@ -106,8 +116,8 @@ export async function renderSvgElementToImage(
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(width * scale);
-        canvas.height = Math.round(height * scale);
+        canvas.width = Math.max(1, Math.round(width * safeScale));
+        canvas.height = Math.max(1, Math.round(height * safeScale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           URL.revokeObjectURL(url);
@@ -116,7 +126,7 @@ export async function renderSvgElementToImage(
         }
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.scale(scale, scale);
+        ctx.scale(safeScale, safeScale);
         ctx.drawImage(img, 0, 0, width, height);
         const dataUrl = canvas.toDataURL(mimeType, quality);
         const bytes = dataUrlToBytes(dataUrl);
@@ -170,9 +180,10 @@ export async function renderSvgRegionToPngBytes(
     const img = new Image();
     img.onload = () => {
       try {
+        const safeScale = clampCanvasScale(w, h, scale);
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(w * scale);
-        canvas.height = Math.round(h * scale);
+        canvas.width = Math.max(1, Math.round(w * safeScale));
+        canvas.height = Math.max(1, Math.round(h * safeScale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           URL.revokeObjectURL(url);
@@ -181,7 +192,7 @@ export async function renderSvgRegionToPngBytes(
         }
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.scale(scale, scale);
+        ctx.scale(safeScale, safeScale);
         ctx.drawImage(img, 0, 0, w, h);
         const dataUrl = canvas.toDataURL('image/png', 1.0);
         const bytes = dataUrlToBytes(dataUrl);
@@ -281,7 +292,8 @@ export function buildWellborePdfDocument(
       pdf.setTextColor(255, 255, 255);
       pdf.setFont('helvetica', 'bold');
       pdf.setFontSize(13);
-      pdf.text(`EL HAMRA OIL COMPANY  |  WELL ${model.header.well} DEVIATED TRAJECTORY`, 10, 9.5);
+      const companyUpper = (model.header.company?.trim() || 'EL HAMRA OIL COMPANY').toUpperCase();
+      pdf.text(`${companyUpper}  |  WELL ${model.header.well} DEVIATED TRAJECTORY`, 10, 9.5);
       pdf.setFont('helvetica', 'normal');
       pdf.setFontSize(8.5);
       pdf.setTextColor(203, 213, 225);
@@ -320,14 +332,6 @@ export function buildWellborePdfDocument(
       );
     }
 
-    pdf.setFontSize(7.5);
-    pdf.setTextColor(100, 116, 139);
-    pdf.text(
-      `El Hamra Oil Company · Well ${model.header.well} (${model.header.field}) · ${model.activeLiftType} · Page 1`,
-      pageW / 2,
-      pageH - 3.5,
-      { align: 'center' }
-    );
     pdf.addPage();
   }
 
@@ -361,8 +365,9 @@ export function buildWellborePdfDocument(
     model.header.latitude || model.header.longitude
       ? ` · Lat ${model.header.latitude || '—'} / Long ${model.header.longitude || '—'}`
       : '';
+  const companyDisplay = model.header.company?.trim() || 'El Hamra Oil Company';
   pdf.text(
-    `El Hamra Oil · ${model.header.field} · Rig ${model.header.rig} · Lift: ${model.activeLiftType}${coordPart}`,
+    `${companyDisplay} · ${model.header.field} · Rig ${model.header.rig} · Lift: ${model.activeLiftType}${coordPart}`,
     marginX + 4,
     y + 11.2
   );
@@ -892,7 +897,7 @@ export function buildWellboreWordDocument(
           spacing: { before: 0, after: 40 },
           children: [
             new TextRun({
-              text: 'EL HAMRA OIL COMPANY  —  PROPOSED WELLBORE SKETCH',
+              text: `${(model.header.company?.trim() || 'EL HAMRA OIL COMPANY').toUpperCase()}  —  ${(model.header.title?.trim() || 'PROPOSED WELLBORE SKETCH').toUpperCase()}`,
               bold: true,
               color: 'FFFFFF',
               size: 26,
@@ -948,8 +953,8 @@ export function buildWellboreWordDocument(
 
   // Embedded High-Resolution Sketch Image (Page 1)
   if (sketchImage) {
-    const maxW = 630;
-    const maxH = 770;
+    const maxW = 620;
+    const maxH = 640;
     const ratio = sketchImage.width / sketchImage.height;
     let imgW = maxW;
     let imgH = Math.round(imgW / ratio);
@@ -1475,8 +1480,9 @@ export function buildWellboreWordDocument(
     );
   }
 
+  const companyLabel = model.header.company?.trim() || 'El Hamra Oil Company';
   return new Document({
-    creator: 'El Hamra Oil Company — Completion Engineering Suite',
+    creator: `${companyLabel} — Completion Engineering Suite`,
     title: `Well ${model.header.well} Completion & Wellbore Report`,
     description: `Proposed wellbore schematic, completion string, barriers, perforations, and deviation survey for Well ${model.header.well}`,
     sections: [
@@ -1493,7 +1499,7 @@ export function buildWellboreWordDocument(
                 alignment: AlignmentType.RIGHT,
                 children: [
                   new TextRun({
-                    text: `El Hamra Oil Company  ·  Well ${model.header.well} (${model.header.field})`,
+                    text: `${companyLabel}  ·  Well ${model.header.well} (${model.header.field})`,
                     color: '64748B',
                     size: 15,
                     font: 'Calibri',

@@ -50,6 +50,14 @@ function escExcelFormulaStr(s: string): string {
   return s.replace(/"/g, '""');
 }
 
+function sanitizeHex6(hex?: string | null, fallback = '1E293B'): string {
+  const cleaned = String(hex ?? '')
+    .trim()
+    .replace(/^#/, '')
+    .toUpperCase();
+  return /^[0-9A-F]{6}$/.test(cleaned) ? cleaned : fallback;
+}
+
 export interface ExcelExactSketchPng {
   bytes: Uint8Array;
   width: number;
@@ -299,7 +307,7 @@ export async function buildWellboreWorkbookBuffer(
   const maxIncValCell = ws.getCell('J5');
   const maxIncCachedStr = `${trajectory.maxIncDeg.toFixed(1)}° @ ${Math.round(trajectory.maxIncMdFt).toLocaleString()}'`;
   maxIncValCell.value = {
-    formula: `TEXT(MAX('Deviation Survey'!B5:B${devEndRow}),"0.0")&"° @ "&TEXT(INDEX('Deviation Survey'!A5:A${devEndRow},MATCH(MAX('Deviation Survey'!B5:B${devEndRow}),'Deviation Survey'!B5:B${devEndRow},0)),"#,##0")&"'"`,
+    formula: `IFERROR(TEXT(MAX('Deviation Survey'!B5:B${devEndRow}),"0.0")&"° @ "&TEXT(INDEX('Deviation Survey'!A5:A${devEndRow},MATCH(MAX('Deviation Survey'!B5:B${devEndRow}),'Deviation Survey'!B5:B${devEndRow},0)),"#,##0")&"'","0.0° @ 0'")`,
     result: maxIncCachedStr,
   };
   maxIncValCell.font = { name: 'Consolas', size: 11.2, bold: true, color: { argb: 'FF1D4ED8' } };
@@ -317,8 +325,9 @@ export async function buildWellboreWorkbookBuffer(
   });
 
   const tbgStartRow = 12;
-  const tbgEndRow = tbgStartRow + model.tubing.length - 1;
-  const eotRow = tbgEndRow + 1;
+  const hasTubingRows = model.tubing.length > 0;
+  const tbgEndRow = hasTubingRows ? tbgStartRow + model.tubing.length - 1 : tbgStartRow;
+  const eotRow = hasTubingRows ? tbgEndRow + 1 : tbgStartRow;
 
   // --- DATUM BAR (Rows 7–8) ---
   ws.getRow(7).height = 19;
@@ -552,7 +561,7 @@ export async function buildWellboreWorkbookBuffer(
       const cell = ws.getCell(r, 6 + colIdx);
       cell.value = val;
       if (colIdx === 0) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${item.colorHex}` } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${sanitizeHex6(item.colorHex, '0284C7')}` } };
         cell.font = { name: 'Consolas', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
       } else {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowFill } };
@@ -670,13 +679,17 @@ export async function buildWellboreWorkbookBuffer(
   eotLabel.alignment = { vertical: 'middle', horizontal: 'center', indent: 0 };
 
   const eotLen = ws.getCell(`K${eotRow}`);
-  eotLen.value = { formula: `SUM(K${tbgStartRow}:K${tbgEndRow})`, result: model.eotFt };
+  eotLen.value = hasTubingRows
+    ? { formula: `SUM(K${tbgStartRow}:K${tbgEndRow})`, result: model.eotFt }
+    : 0;
   eotLen.numFmt = hasDecimalEot ? '#,##0.00' : '#,##0';
   eotLen.font = { name: 'Consolas', size: 11.5, bold: true, color: { argb: 'FF1E293B' } };
   eotLen.alignment = { vertical: 'middle', horizontal: 'center', shrinkToFit: true };
 
   const eotDepth = ws.getCell(`L${eotRow}`);
-  eotDepth.value = { formula: `L${tbgEndRow}+K${tbgEndRow}`, result: model.eotFt };
+  eotDepth.value = hasTubingRows
+    ? { formula: `L${tbgEndRow}+K${tbgEndRow}`, result: model.eotFt }
+    : 0;
   eotDepth.numFmt = hasDecimalEot ? '#,##0.00' : '#,##0';
   eotDepth.font = { name: 'Consolas', size: 12, bold: true, color: { argb: 'FF1D4ED8' } };
   eotDepth.alignment = { vertical: 'middle', horizontal: 'center', shrinkToFit: true };
@@ -771,7 +784,7 @@ export async function buildWellboreWorkbookBuffer(
 
     const sizeCell = ws.getCell(r, 6);
     sizeCell.value = csg.size;
-    sizeCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${csg.colorHex}` } };
+    sizeCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${sanitizeHex6(csg.colorHex, '1E293B')}` } };
     sizeCell.font = { name: 'Consolas', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
     sizeCell.alignment = { vertical: 'middle', horizontal: 'center' };
 
@@ -1055,7 +1068,7 @@ export async function buildWellboreWorkbookBuffer(
           ? 'RETAINER'
           : 'TBG PLUG';
       ws.getCell(r, 6).value = typeCode;
-      ws.getCell(r, 6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${bar.colorHex}` } };
+      ws.getCell(r, 6).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${sanitizeHex6(bar.colorHex, '475569')}` } };
       ws.getCell(r, 6).font = { name: 'Consolas', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
       ws.getCell(r, 6).alignment = { vertical: 'middle', horizontal: 'center' };
 
@@ -1481,10 +1494,11 @@ export async function buildWellboreWorkbookBuffer(
       titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1, shrinkToFit: true };
 
       const depthMetaCell = ws.getCell(titleR, 10);
-      const cachedTopMeta = `Top ${item.topDepthFt.toLocaleString()}' MD · Drift ${info.driftIdIn}"`;
+      const safeDriftDisplay = String(info.driftIdIn ?? '—').replace(/"/g, '');
+      const cachedTopMeta = `Top ${item.topDepthFt.toLocaleString()}' MD · Drift ${safeDriftDisplay}"`;
       depthMetaCell.value = tbgRow
         ? {
-            formula: `"Top "&TEXT(L${tbgRow},"#,##0.##")&"' MD · Drift ${info.driftIdIn}"""`,
+            formula: `"Top "&TEXT(L${tbgRow},"#,##0.##")&"' MD · Drift ${escExcelFormulaStr(safeDriftDisplay)}"""`,
             result: cachedTopMeta,
           }
         : cachedTopMeta;
@@ -1882,7 +1896,10 @@ export async function buildWellboreWorkbookBuffer(
   wsDev.getCell('I3').numFmt = '#,##0"\' MD"';
   wsDev.getCell('I3').font = { name: 'Consolas', size: 11, bold: true, color: { argb: 'FF0F172A' } };
   wsDev.getCell('I3').alignment = { vertical: 'middle', horizontal: 'center' };
-  wsDev.getCell('J3').value = { formula: `MAX(D5:D${devFormulaEndRow})`, result: Math.round(trajectory.tdTvdFt) };
+  wsDev.getCell('J3').value = {
+    formula: `IFERROR(LOOKUP(2,1/(D5:D${devFormulaEndRow}<>""),D5:D${devFormulaEndRow}),0)`,
+    result: Math.round(trajectory.tdTvdFt),
+  };
   wsDev.getCell('J3').numFmt = '#,##0"\' TVD"';
   wsDev.getCell('J3').font = { name: 'Consolas', size: 11, bold: true, color: { argb: 'FF047857' } };
   wsDev.getCell('J3').alignment = { vertical: 'middle', horizontal: 'center' };
@@ -1933,21 +1950,21 @@ export async function buildWellboreWorkbookBuffer(
     } else {
       const p = r - 1;
       const dlRadExpr = `RADIANS(H${r}*(A${r}-A${p})/100)`;
-      const rfExpr = `IF(H${r}*(A${r}-A${p})/100<0.01,1,(2/${dlRadExpr})*TAN(${dlRadExpr}/2))`;
+      const rfExpr = `IF(OR(H${r}="",H${r}*(A${r}-A${p})/100<0.01,H${r}*(A${r}-A${p})/100>=179.9),1,(2/${dlRadExpr})*TAN(${dlRadExpr}/2))`;
       wsDev.getCell(r, 8).value = {
         formula: `IF(OR(A${r}="",A${r}<=A${p}),"",DEGREES(ACOS(MAX(-1,MIN(1,COS(RADIANS(B${r}-B${p}))-SIN(RADIANS(B${p}))*SIN(RADIANS(B${r}))*(1-COS(RADIANS(C${r}-C${p})))))))*100/(A${r}-A${p}))`,
         result: st ? Number(st.dlsDegPer100Ft.toFixed(2)) : undefined,
       };
       wsDev.getCell(r, 4).value = {
-        formula: `IF(A${r}="","",D${p}+((A${r}-A${p})/2)*(COS(RADIANS(B${p}))+COS(RADIANS(B${r})))*${rfExpr})`,
+        formula: `IF(A${r}="","",IF(A${r}<=A${p},D${p},D${p}+((A${r}-A${p})/2)*(COS(RADIANS(B${p}))+COS(RADIANS(B${r})))*${rfExpr}))`,
         result: st ? Number(st.tvdFt.toFixed(2)) : undefined,
       };
       wsDev.getCell(r, 5).value = {
-        formula: `IF(A${r}="","",E${p}+((A${r}-A${p})/2)*(SIN(RADIANS(B${p}))*COS(RADIANS(C${p}))+SIN(RADIANS(B${r}))*COS(RADIANS(C${r})))*${rfExpr})`,
+        formula: `IF(A${r}="","",IF(A${r}<=A${p},E${p},E${p}+((A${r}-A${p})/2)*(SIN(RADIANS(B${p}))*COS(RADIANS(C${p}))+SIN(RADIANS(B${r}))*COS(RADIANS(C${r})))*${rfExpr}))`,
         result: st ? Number(st.northFt.toFixed(2)) : undefined,
       };
       wsDev.getCell(r, 6).value = {
-        formula: `IF(A${r}="","",F${p}+((A${r}-A${p})/2)*(SIN(RADIANS(B${p}))*SIN(RADIANS(C${p}))+SIN(RADIANS(B${r}))*SIN(RADIANS(C${r})))*${rfExpr})`,
+        formula: `IF(A${r}="","",IF(A${r}<=A${p},F${p},F${p}+((A${r}-A${p})/2)*(SIN(RADIANS(B${p}))*SIN(RADIANS(C${p}))+SIN(RADIANS(B${r}))*SIN(RADIANS(C${r})))*${rfExpr}))`,
         result: st ? Number(st.eastFt.toFixed(2)) : undefined,
       };
       wsDev.getCell(r, 7).value = {
@@ -2111,7 +2128,7 @@ export async function buildWellboreWorkbookBuffer(
       c2: 2,
       label: 'TD (MD / TVD)',
       value: {
-        formula: `TEXT(MAX('Deviation Survey'!A5:A${devFormulaEndRow}),"#,##0")&"' / "&TEXT(MAX('Deviation Survey'!D5:D${devFormulaEndRow}),"#,##0")&"'"`,
+        formula: `TEXT(MAX('Deviation Survey'!A5:A${devFormulaEndRow}),"#,##0")&"' / "&TEXT(IFERROR(LOOKUP(2,1/('Deviation Survey'!D5:D${devFormulaEndRow}<>""),'Deviation Survey'!D5:D${devFormulaEndRow}),0),"#,##0")&"'"`,
         result: `${Math.round(trajectory.tdMdFt).toLocaleString()}' / ${Math.round(trajectory.tdTvdFt).toLocaleString()}'`,
       },
     },
@@ -2120,7 +2137,7 @@ export async function buildWellboreWorkbookBuffer(
       c2: 4,
       label: 'MAX INCLINATION',
       value: {
-        formula: `TEXT(MAX('Deviation Survey'!B5:B${devFormulaEndRow}),"0.0")&"° @ "&TEXT(INDEX('Deviation Survey'!A5:A${devFormulaEndRow},MATCH(MAX('Deviation Survey'!B5:B${devFormulaEndRow}),'Deviation Survey'!B5:B${devFormulaEndRow},0)),"#,##0")&"'"`,
+        formula: `IFERROR(TEXT(MAX('Deviation Survey'!B5:B${devFormulaEndRow}),"0.0")&"° @ "&TEXT(INDEX('Deviation Survey'!A5:A${devFormulaEndRow},MATCH(MAX('Deviation Survey'!B5:B${devFormulaEndRow}),'Deviation Survey'!B5:B${devFormulaEndRow},0)),"#,##0")&"'","0.0° @ 0'")`,
         result: `${trajectory.maxIncDeg.toFixed(1)}° @ ${Math.round(trajectory.maxIncMdFt).toLocaleString()}'`,
       },
       accent: 'FF1D4ED8',
@@ -2486,15 +2503,11 @@ export async function exportWellboreSketchExcel(
   const downloadUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = downloadUrl;
-  a.download = `Well_${model.header.well}_Classic_Editable_Wellbore.xlsx`;
+  const safeWell = (model.header.well || 'Well').replace(/[^A-Za-z0-9_-]+/g, '_');
+  a.download = `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`;
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(urlOrEmpty(downloadUrl)), 60000);
   return downloadUrl;
-}
-
-function urlOrEmpty(u: string): string {
-  return u;
 }

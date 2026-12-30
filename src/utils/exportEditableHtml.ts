@@ -209,7 +209,8 @@ export function buildStandaloneEditableHtml(
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function showToast(msg) {
@@ -2314,7 +2315,7 @@ export function buildStandaloneEditableHtml(
             '<select style="width:100%;padding:4px 6px;border:1px solid #cbd5e1;border-radius:4px;font-size:11px;font-weight:600;background:#f8fafc;color:#1e293b;" onchange="applyHangerSpec(' + i + ',this.value)">' +
             hngOpts + '</select></div>';
         } else if (t.kind === 'packer' && PACKER_CATALOG.length) {
-          const matchedPkr = PACKER_CATALOG.find(sp => sp.description === t.description || sp.profile === t.packerProfile);
+          const matchedPkr = PACKER_CATALOG.find(sp => (t.toolCode && sp.code === t.toolCode) || sp.description === t.description || sp.packerProfile === t.packerProfile);
           let pkrOpts = '<option value="">— Select Packer Model (ISO 14310) —</option>';
           PACKER_CATALOG.forEach(sp => {
             pkrOpts += '<option value="' + esc(sp.id) + '"' + (matchedPkr && matchedPkr.id === sp.id ? ' selected' : '') + '>' + esc(sp.code + ' — ' + sp.description + ' (OD ' + sp.maxOd + '")') + '</option>';
@@ -2682,11 +2683,27 @@ export function buildStandaloneEditableHtml(
   window.applyPackerSpec = function(i, specId) {
     const sp = PACKER_CATALOG.find(x => x.id === specId);
     if (!sp || !state.tubing[i]) return;
-    state.tubing[i].description = sp.description;
-    state.tubing[i].minId = sp.minId;
-    state.tubing[i].maxOd = sp.maxOd;
-    state.tubing[i].lengthFt = Number(sp.lengthFt) || 8;
-    state.tubing[i].packerProfile = sp.profile;
+    const row = state.tubing[i];
+    row.description = sp.description;
+    row.minId = sp.minId;
+    row.driftId = sp.driftIdIn || '';
+    row.maxOd = sp.maxOd;
+    row.lengthFt = Number(sp.lengthFt) || 8;
+    row.packerProfile = sp.packerProfile || 'hydraulic_retrievable';
+    row.vendor = sp.vendor || '';
+    row.toolCode = sp.code || '';
+    row.setMethod = sp.settingMethod || '';
+    row.setPressurePsi = sp.setPressurePsi || '';
+    row.setWeightNote = sp.setWeightNote || '';
+    row.releaseMethod = sp.releaseMethod || '';
+    row.releaseForceLbs = sp.releaseForceLbs || '';
+    row.releasePressurePsi = sp.releasePressurePsi || '';
+    row.shearPinInfo = sp.shearPinInfo || '';
+    row.topSubToTopSlipsFt = sp.topSubToTopSlipsFt;
+    row.topSubToMidElementFt = sp.topSubToMidElementFt;
+    row.topSubToLowerSlipsFt = sp.topSubToLowerSlipsFt;
+    row.diffPressurePsi = sp.diffPressurePsi;
+    row.maxTempF = sp.maxTempF;
     refreshAll();
     showToast('Packer set to ' + sp.code);
   };
@@ -4229,8 +4246,10 @@ export function buildStandaloneEditableHtml(
         });
 
         // TD Bottom Cap
+        const tdY = mapY(maxD);
+        const capXL = mapX(-ohHw), capXR = mapX(ohHw), capRockW = mapX(ohHw + 10.5) - capXR;
         ctx.strokeStyle = '#0F172A'; ctx.lineWidth = 4.5;
-        ctx.beginPath(); ctx.moveTo(ohXL - rockW * 0.8, tdY); ctx.lineTo(ohXR + rockW * 0.8, tdY); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(capXL - capRockW * 0.8, tdY); ctx.lineTo(capXR + capRockW * 0.8, tdY); ctx.stroke();
 
         // Perforation Arrowheads + Zone A/B Badges
         const prodXL = mapX(-prodHw), prodXR = mapX(prodHw);
@@ -4452,7 +4471,7 @@ export function buildStandaloneEditableHtml(
     const psnSrpXl = (!rodChartRow && c.pumpSpecsSrp) ? c.pumpSpecsSrp : null;
     const psnSrpXlRow = psnSrpXl ? (chartTbgRows.find(t => t.id === psnSrpXl.targetPsn.id) || chartTbgRows.find(t => t.kind === 'psn')) : null;
     const psnSrpXlVis = psnSrpXlRow ? visByRow[psnSrpXlRow.row] : null;
-    const psnSrpXlSpan = Math.max(30, Math.min(Math.round(scaleYMax * 0.032), Math.round(((psnSrpXl && psnSrpXl.pumpLengthFt) || 24) * 3.5)));
+    const psnSrpXlSpan = Math.max(30, Math.min(Math.round(yMaxFixed * 0.032), Math.round(((psnSrpXl && psnSrpXl.pumpLengthFt) || 24) * 3.5)));
     if (rodChartRow) {
       const rodVis = visByRow[rodChartRow.row];
       pushVSer([{ x: 0, y: 0 }, { x: 0, y: { f: rodVis ? rodVis.topRef : S1 + '!L' + rodChartRow.row, v: rodVis ? rodVis.visTopV : rodChartRow.topDepthFt } }], { nameCached: 'Rod String', lineColorHex: '6D28D9', lineWidthPt: 1.7 });
@@ -5088,17 +5107,24 @@ export function buildStandaloneEditableHtml(
       ...mediaEntries
     ]);
 
+    const safeWellFile = String(c.header.well || 'Well').replace(/[^A-Za-z0-9_-]+/g, '_');
     dlBlob(
       new Blob([zipBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-      'Well_' + c.header.well + '_Live_Wellbore_Workbook.xlsx'
+      'Well_' + safeWellFile + '_Live_Wellbore_Workbook.xlsx'
     );
     showToast('Live Dynamic Excel (.xlsx) downloaded — edit Joints, Pump Specs, RKB or Survey to update charts LIVE!');
   };
 
   window.saveUpdatedHtml = function() {
-    document.getElementById('wellbore-state-json').textContent = JSON.stringify(state).replace(/</g, '\\u003c');
+    document.getElementById('wellbore-state-json').textContent = JSON.stringify(state)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
     const serialized = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
-    dlBlob(new Blob([serialized], { type: 'text/html;charset=utf-8' }), 'Well_' + state.header.well + '_Editable_Platform.html');
+    const safeWellFile = String(state.header.well || 'Well').replace(/[^A-Za-z0-9_-]+/g, '_');
+    dlBlob(new Blob([serialized], { type: 'text/html;charset=utf-8' }), 'Well_' + safeWellFile + '_Editable_Platform.html');
     showToast('Updated Editable HTML saved!');
   };
 
@@ -5362,6 +5388,5 @@ export function exportStandaloneEditableHtml(
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
   return url;
 }
