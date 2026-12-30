@@ -1,0 +1,6020 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  Cloud,
+  CloudOff,
+  Compass,
+  Database,
+  Download,
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  LogIn,
+  LogOut,
+  Maximize2,
+  PencilLine,
+  Plus,
+  Printer,
+  Redo2,
+  RotateCcw,
+  Save,
+  Trash2,
+  Undo2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  CompletionModel,
+  EQUIPMENT_LIBRARY,
+  TubingComponentKind,
+  buildPerfDisplayGroups,
+  computeCompletionModel,
+  createBlankCompletionModel,
+  inferStandardRodLengthFt,
+  isItemOnSidetrack,
+  getPerfStatusPalette,
+  resolveCalloutYPositions,
+} from '../types/completionState';
+import {
+  StandardCasingSpec,
+  StandardCompletionToolSpec,
+  StandardHangerSpec,
+  StandardPackerSpec,
+  StandardTubingSpec,
+  buildSizedEquipmentFromCatalog,
+  getApiTubingDriftId,
+  resolvePackerOperationalInfo,
+  resolveToolDriftIdIn,
+} from '../data/oilfieldCatalog';
+import { evaluateWellboreIntegrity } from '../utils/apiEngineeringEngine';
+import { auth, signInWithGoogle, signOutUser } from '../services/firebase';
+import {
+  CloudApiStandardRecord,
+  CloudWellRecord,
+  deleteApiStandardFromCloud,
+  deleteWellFromCloud,
+  ensureUserWorkspaceProfile,
+  saveApiStandardToCloud,
+  saveWellToCloud,
+  subscribeUserApiStandards,
+  subscribeUserWells,
+} from '../services/cloudWellStore';
+import {
+  computeMinimumCurvatureTrajectory,
+  computeSidetrackTrajectory,
+  sampleTrajectoryAtMd,
+  sampleTrajectoryRange,
+} from '../utils/directionalSurvey';
+import {
+  SavedWellRecord,
+  deleteSavedWell,
+  loadSavedWells,
+  saveWellToStorage,
+} from '../data/wellPresets';
+import { exportWellboreSketchExcel } from '../utils/exportWellboreExcel';
+import {
+  exportWellboreImage,
+  exportWellborePdf,
+  exportWellboreWordDocx,
+} from '../utils/exportMultiFormat';
+import { exportStandaloneEditableHtml } from '../utils/exportEditableHtml';
+import {
+  ElHamraLogoSvg,
+  LogoThemeVariant,
+  renderLogoToPngDataUrl,
+} from './ElHamraLogoSvg';
+import { CompletionLiveEditor, EditorTab, SelectedSketchElement } from './CompletionLiveEditor';
+import { CompletionManualCatalog } from './CompletionManualCatalog';
+import { DeviatedWellboreCanvas } from './DeviatedWellboreCanvas';
+import { ApiStandardsBrowser } from './ApiStandardsBrowser';
+import { EngineeringIntegrityPanel } from './EngineeringIntegrityPanel';
+import {
+  computeOpenHoleHalfWidth,
+  computeSvgCasingHalfWidths,
+  computeVisualStringLayout,
+  getCasingRunInfo,
+  getWellboreHalfWidthAtDepth,
+} from '../utils/wellboreGeometry';
+
+const SVG_W = 1120;
+const BASE_SVG_H = 1560;
+const CX = 166;
+const TOP_Y = 294;
+
+interface ProposedWellboreSketchProps {
+  logoVariant?: LogoThemeVariant;
+  requestedStep?: { tab: EditorTab; nonce: number } | null;
+  onActiveStepChange?: (tab: EditorTab) => void;
+}
+
+export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
+  logoVariant = 'heritage',
+  requestedStep = null,
+  onActiveStepChange,
+}) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const deviatedSvgRef = useRef<SVGSVGElement | null>(null);
+  const logoSourceRef = useRef<SVGSVGElement | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const sketchStageRef = useRef<HTMLDivElement | null>(null);
+
+  const [model, setModelRaw] = useState<CompletionModel>(() => createBlankCompletionModel());
+  const historyPastRef = useRef<CompletionModel[]>([]);
+  const historyFutureRef = useRef<CompletionModel[]>([]);
+  const lastHistoryPushRef = useRef<number>(0);
+  const [historyMeta, setHistoryMeta] = useState<{ canUndo: boolean; canRedo: boolean }>({
+    canUndo: false,
+    canRedo: false,
+  });
+
+  const syncHistoryMeta = useCallback(() => {
+    setHistoryMeta({
+      canUndo: historyPastRef.current.length > 0,
+      canRedo: historyFutureRef.current.length > 0,
+    });
+  }, []);
+
+  const setModel = useCallback<React.Dispatch<React.SetStateAction<CompletionModel>>>(
+    (action) => {
+      setModelRaw((prev) => {
+        const next =
+          typeof action === 'function'
+            ? (action as (p: CompletionModel) => CompletionModel)(prev)
+            : action;
+        if (next === prev) return prev;
+        const now = Date.now();
+        const structuralChange =
+          prev.tubing.length !== next.tubing.length ||
+          prev.casings.length !== next.casings.length ||
+          prev.perforations.length !== next.perforations.length ||
+          prev.barriers.length !== next.barriers.length ||
+          prev.survey.length !== next.survey.length ||
+          Boolean(prev.sidetrack?.enabled) !== Boolean(next.sidetrack?.enabled) ||
+          prev.header.well !== next.header.well;
+        if (
+          historyPastRef.current.length === 0 ||
+          structuralChange ||
+          now - lastHistoryPushRef.current > 450
+        ) {
+          historyPastRef.current = [...historyPastRef.current.slice(-44), prev];
+          lastHistoryPushRef.current = now;
+        }
+        historyFutureRef.current = [];
+        syncHistoryMeta();
+        return next;
+      });
+    },
+    [syncHistoryMeta]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (historyPastRef.current.length === 0) return;
+    const prevSnapshot = historyPastRef.current[historyPastRef.current.length - 1];
+    historyPastRef.current = historyPastRef.current.slice(0, -1);
+    setModelRaw((curr) => {
+      historyFutureRef.current = [curr, ...historyFutureRef.current.slice(0, 44)];
+      return prevSnapshot;
+    });
+    lastHistoryPushRef.current = 0;
+    syncHistoryMeta();
+    setSaveToast('Undid last change');
+    window.setTimeout(() => setSaveToast(null), 1500);
+  }, [syncHistoryMeta]);
+
+  const handleRedo = useCallback(() => {
+    if (historyFutureRef.current.length === 0) return;
+    const nextSnapshot = historyFutureRef.current[0];
+    historyFutureRef.current = historyFutureRef.current.slice(1);
+    setModelRaw((curr) => {
+      historyPastRef.current = [...historyPastRef.current.slice(-44), curr];
+      return nextSnapshot;
+    });
+    lastHistoryPushRef.current = 0;
+    syncHistoryMeta();
+    setSaveToast('Redid change');
+    window.setTimeout(() => setSaveToast(null), 1500);
+  }, [syncHistoryMeta]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTextField =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (isTextField) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          if (historyPastRef.current.length > 0) {
+            e.preventDefault();
+            handleUndo();
+          }
+        } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          if (historyFutureRef.current.length > 0) {
+            e.preventDefault();
+            handleRedo();
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  const [savedWells, setSavedWells] = useState<SavedWellRecord[]>(() => loadSavedWells());
+  const [sketchMode, setSketchMode] = useState<'vertical' | 'deviated'>('vertical');
+
+  const computed = useMemo(() => computeCompletionModel(model), [model]);
+  const trajectory = useMemo(
+    () =>
+      computeMinimumCurvatureTrajectory(
+        model.survey,
+        model.vsAzimuthMode,
+        model.vsAzimuthDeg,
+        model.header.tdMdFt
+      ),
+    [model.survey, model.vsAzimuthMode, model.vsAzimuthDeg, model.header.tdMdFt]
+  );
+
+  const sidetrackTrajectory = useMemo(() => {
+    if (!model.sidetrack?.enabled) return null;
+    return computeSidetrackTrajectory(
+      trajectory,
+      model.sidetrack,
+      model.sidetrack.tdMdFt
+    );
+  }, [trajectory, model.sidetrack]);
+
+  const [showEditor, setShowEditor] = useState(true);
+  const [internalRequestedStep, setInternalRequestedStep] = useState<{
+    tab: EditorTab;
+    nonce: number;
+  } | null>(null);
+  const [showManual, setShowManual] = useState(false);
+  const [showApiCatalog, setShowApiCatalog] = useState(false);
+  const [showSavedMenu, setShowSavedMenu] = useState(false);
+  const [showImageMenu, setShowImageMenu] = useState(false);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [selectedElement, setSelectedElement] = useState<SelectedSketchElement | null>(null);
+
+  // Sync top-bar workflow step clicks
+  useEffect(() => {
+    if (!requestedStep) return;
+    setShowEditor(true);
+    setInternalRequestedStep(requestedStep);
+    window.requestAnimationFrame(() => {
+      document.getElementById('wellbore-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, [requestedStep]);
+  const [editingCallout, setEditingCallout] = useState<{
+    id: string;
+    category?: SelectedSketchElement['category'];
+    hoverKey?: string;
+    defaultTitle: string;
+    defaultSub: string;
+    titleDraft: string;
+    subDraft: string;
+  } | null>(null);
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
+  const [busyExport, setBusyExport] = useState<
+    null | 'excel' | 'pdf' | 'word' | 'html' | 'image'
+  >(null);
+  const [lastExport, setLastExport] = useState<{
+    label: string;
+    filename: string;
+    url: string;
+  } | null>(null);
+
+  // Firebase Cloud Auth & Realtime Sync state (with offline cache support)
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudWells, setCloudWells] = useState<CloudWellRecord[]>([]);
+  const [customStandards, setCustomStandards] = useState<CloudApiStandardRecord[]>([]);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  // Interactive Zoom, Pan & Depth Crosshair state for Parametric Vector Stage
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panOriginRef = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
+  const [probeMdFt, setProbeMdFt] = useState<number | null>(null);
+
+  const integrityReport = useMemo(
+    () => evaluateWellboreIntegrity(computed, trajectory),
+    [computed, trajectory]
+  );
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+      if (user) {
+        void ensureUserWorkspaceProfile().catch((err) => {
+          console.error('Profile sync check failed:', err);
+        });
+      } else {
+        setCloudWells([]);
+        setCustomStandards([]);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const cloudUid = cloudUser?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !cloudUid) return;
+    const unsubWells = subscribeUserWells(
+      cloudUid,
+      (wells) => setCloudWells(wells),
+      (err) => console.error('Wells subscription error:', err)
+    );
+    const unsubStandards = subscribeUserApiStandards(
+      cloudUid,
+      (stds) => setCustomStandards(stds),
+      (err) => console.error('Standards subscription error:', err)
+    );
+    return () => {
+      unsubWells();
+      unsubStandards();
+    };
+  }, [authReady, cloudUid]);
+
+  const handleSelectSketchElement = (
+    category: SelectedSketchElement['category'],
+    id: string
+  ) => {
+    setShowEditor(true);
+    setSelectedElement({ category, id, nonce: Date.now() });
+  };
+
+  const handleZoomStep = (delta: number) => {
+    setZoom((prev) => {
+      const next = Math.min(3, Math.max(0.5, Number((prev + delta).toFixed(2))));
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  };
+
+  const handleResetViewport = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1) return;
+    if ((e.target as HTMLElement).closest('button, a, input, select')) return;
+    setIsPanning(true);
+    panOriginRef.current = {
+      x: pan.x,
+      y: pan.y,
+      startX: e.clientX,
+      startY: e.clientY,
+    };
+  };
+
+  const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isPanning && panOriginRef.current) {
+      const dx = e.clientX - panOriginRef.current.startX;
+      const dy = e.clientY - panOriginRef.current.startY;
+      setPan({
+        x: panOriginRef.current.x + dx,
+        y: panOriginRef.current.y + dy,
+      });
+    }
+  };
+
+  const handleViewportPointerUp = () => {
+    setIsPanning(false);
+    panOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const generateLogoPng = async () => {
+      if (!logoSourceRef.current) return;
+      try {
+        if (document.fonts && document.fonts.ready) {
+          await document.fonts.ready;
+        }
+        const dataUrl = await renderLogoToPngDataUrl(logoSourceRef.current, 512, '#FFFFFF');
+        if (!cancelled) setLogoDataUrl(dataUrl);
+      } catch {
+        // Fallback silently
+      }
+    };
+    const timer = window.setTimeout(generateLogoPng, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [logoVariant]);
+
+  const activeSidetrack = computed.sidetrack?.enabled ? computed.sidetrack : null;
+  const sidetrackCasings = activeSidetrack?.casings ?? [];
+
+  const maxDepthFt = useMemo(() => {
+    const stDepths = activeSidetrack
+      ? [
+          activeSidetrack.topOfWindowMdFt,
+          activeSidetrack.bottomOfWindowMdFt ?? activeSidetrack.topOfWindowMdFt,
+          activeSidetrack.whipstockDepthFt ?? activeSidetrack.topOfWindowMdFt,
+          activeSidetrack.tdMdFt,
+          ...activeSidetrack.casings.map((c) => c.shoeDepthFt),
+        ]
+      : [];
+    return Math.max(
+      computed.header.tdMdFt,
+      computed.eotFt,
+      computed.header.pbtdFt,
+      ...computed.casings.map((c) => c.shoeDepthFt),
+      ...computed.openHoles.map((oh) => oh.bottomDepthFt),
+      ...computed.perforations.map((p) => p.toFt),
+      ...computed.barriers.map((b) => b.bottomDepthFt),
+      ...stDepths,
+      1000
+    );
+  }, [computed, activeSidetrack]);
+
+  // Dynamic table & plate height layout so Pump Specs + larger print-ready fonts NEVER overlap
+  const tbgTableTop = 274;
+  const tbgRowH = computed.tubing.length > 9 ? 27 : computed.tubing.length > 6 ? 31 : 35;
+  const eotFooterY = tbgTableTop + 36 + computed.tubing.length * tbgRowH;
+  const csgTitleY = eotFooterY + 48;
+  const csgHeaderY = csgTitleY + 10;
+  const csgRowH = 31;
+  const totalCasingRows = computed.casings.length + sidetrackCasings.length;
+  const perfTitleY = csgHeaderY + 32 + Math.max(1, totalCasingRows) * csgRowH + 22;
+  const perfHeaderY = perfTitleY + 10;
+  const perfRowH = computed.perforations.length > 2 ? 30 : 34;
+  const barTitleY = perfHeaderY + 32 + Math.max(1, computed.perforations.length) * perfRowH + 22;
+  const barHeaderY = barTitleY + 10;
+  const barRowH = 29;
+  const hasBarriers = computed.barriers.length > 0;
+  const afterBarY = hasBarriers
+    ? barHeaderY + 30 + computed.barriers.length * barRowH + 24
+    : barTitleY;
+
+  const hasPumpSpecs = Boolean(
+    computed.pumpSpecs.enabled && computed.pumpSpecs.rows.length > 0
+  );
+  const psBoxY = afterBarY - 2;
+  const psHeaderH = 32;
+  const psColH = 25;
+  const psRowH = 24;
+  const psFooterH = 30;
+  const psBoxH = hasPumpSpecs
+    ? psHeaderH + psColH + computed.pumpSpecs.rows.length * psRowH + psFooterH
+    : 0;
+
+  const packerSpecRows = useMemo(
+    () =>
+      computed.tubing
+        .map((row) => ({ row, info: resolvePackerOperationalInfo(row) }))
+        .filter(
+          (
+            x
+          ): x is {
+            row: (typeof computed.tubing)[number];
+            info: NonNullable<ReturnType<typeof resolvePackerOperationalInfo>>;
+          } => x.info !== null
+        ),
+    [computed.tubing]
+  );
+
+  const hasPackerSpecsInSvg = packerSpecRows.length > 0;
+  const pkBoxY = (hasPumpSpecs ? psBoxY + psBoxH + 18 : afterBarY) - 2;
+  const pkHeaderH = 30;
+  const pkCardHeights = packerSpecRows.map(
+    ({ info }) => 24 + 20 + 22 + info.dimensionRows.length * 21 + 46
+  );
+  const pkTotalCardsH = pkCardHeights.reduce((sum, h) => sum + h, 0);
+  const pkBoxH = hasPackerSpecsInSvg ? pkHeaderH + pkTotalCardsH : 0;
+
+  const afterRightContentY = hasPackerSpecsInSvg
+    ? pkBoxY + pkBoxH + 22
+    : hasPumpSpecs
+    ? psBoxY + psBoxH + 24
+    : afterBarY;
+  const hasSignOff = Boolean(
+    computed.header.preparedBy?.trim() ||
+      computed.header.reviewedBy?.trim() ||
+      computed.header.approvedBy?.trim() ||
+      computed.header.revision?.trim()
+  );
+  const signOffH = hasSignOff ? 36 : 0;
+  const footerLineY = Math.max(1340, afterRightContentY + 14);
+  const bottomFooterY = footerLineY + signOffH;
+  const svgH = Math.max(BASE_SVG_H - 120, bottomFooterY + 53);
+  const bottomY = footerLineY - 62;
+  const plotH = bottomY - TOP_Y;
+
+  const depthToY = (depthFt: number) =>
+    TOP_Y + (Math.min(Math.max(depthFt, 0), maxDepthFt) / maxDepthFt) * plotH;
+
+  const sortedCasings = useMemo(
+    () => [...computed.casings].sort((a, b) => a.shoeDepthFt - b.shoeDepthFt),
+    [computed.casings]
+  );
+
+  const casingHalfWidths = useMemo(
+    () => computeSvgCasingHalfWidths(sortedCasings.length),
+    [sortedCasings.length]
+  );
+  const prodHw =
+    sortedCasings.length > 0
+      ? casingHalfWidths[Math.min(sortedCasings.length - 1, casingHalfWidths.length - 1)]
+      : 30;
+
+  // Resolves the exact enclosing casing, liner, or open-hole half-width at any MD
+  const getBoreHwAtDepth = (depthFt: number): number =>
+    getWellboreHalfWidthAtDepth(
+      depthFt,
+      sortedCasings,
+      casingHalfWidths,
+      computed.openHoles,
+      prodHw
+    ).halfWidth;
+
+  // Visual vertical bounds of each perforation interval (used to prevent bridge plugs from crowding perfs)
+  const perfVisualRanges = computed.perforations.map((perf) => {
+    const y1 = depthToY(perf.fromFt);
+    const y2 = depthToY(perf.toFt);
+    const rawH = Math.max(0, y2 - y1);
+    const trueH = Math.max(10, rawH);
+    const topY = rawH < 10 ? (y1 + y2) / 2 - trueH / 2 : y1;
+    return { fromFt: perf.fromFt, toFt: perf.toFt, topY, botY: topY + trueH };
+  });
+
+  // Compact, well-proportioned barrier layout with automatic visual clearance from nearby perforations
+  const getBarrierVisualLayout = (bar: { kind: string; topDepthFt: number; cementCapFt?: number }) => {
+    const rawY = depthToY(bar.topDepthFt);
+    if (bar.kind === 'cement_plug') {
+      return { visY: rawY, bpHalfH: 6, capH: 0 };
+    }
+    const bpHalfH = bar.kind === 'bridge_plug' ? 4.5 : bar.kind === 'cement_retainer' ? 4.5 : 4;
+    const capFt = bar.kind === 'bridge_plug' && bar.cementCapFt && bar.cementCapFt > 0 ? bar.cementCapFt : 0;
+    const capH =
+      capFt > 0
+        ? Math.max(4.5, Math.min(8, rawY - depthToY(Math.max(0, bar.topDepthFt - capFt))))
+        : 0;
+    const CLEAR_GAP = 10;
+
+    let minNextPerfTopY: number | null = null;
+    let maxPrevPerfBotY: number | null = null;
+    perfVisualRanges.forEach((pr) => {
+      if (pr.fromFt >= bar.topDepthFt) {
+        minNextPerfTopY = minNextPerfTopY === null ? pr.topY : Math.min(minNextPerfTopY, pr.topY);
+      } else if (pr.toFt <= bar.topDepthFt) {
+        maxPrevPerfBotY = maxPrevPerfBotY === null ? pr.botY : Math.max(maxPrevPerfBotY, pr.botY);
+      }
+    });
+
+    const minAllowedY =
+      maxPrevPerfBotY !== null ? maxPrevPerfBotY + CLEAR_GAP + bpHalfH + capH : TOP_Y + 14;
+    const maxAllowedY =
+      minNextPerfTopY !== null ? minNextPerfTopY - CLEAR_GAP - bpHalfH : bottomY - 10;
+
+    let visY = rawY;
+    if (minAllowedY <= maxAllowedY) {
+      if (visY > maxAllowedY) visY = maxAllowedY;
+      if (visY < minAllowedY) visY = minAllowedY;
+    } else {
+      visY = (minAllowedY + maxAllowedY) / 2;
+    }
+    return { visY, bpHalfH, capH };
+  };
+
+  // Builds a stepped SVG polygon that conforms to every casing/liner/open-hole wall
+  // transition spanned between `topFt` and `botFt` (e.g. a cement plug crossing a liner top or shoe).
+  const buildSteppedPlugPolygon = (topFt: number, botFt: number, insetPx: number): string => {
+    const t = Math.max(0, Math.min(topFt, botFt));
+    const b = Math.max(t + 1, Math.max(topFt, botFt));
+    const transitions = new Set<number>([t, b]);
+    sortedCasings.forEach((c) => {
+      const info = getCasingRunInfo(c);
+      if (info.isLiner && info.topDepthFt > t && info.topDepthFt < b) {
+        transitions.add(info.topDepthFt);
+      }
+      if (c.shoeDepthFt > t && c.shoeDepthFt < b) {
+        transitions.add(c.shoeDepthFt);
+      }
+    });
+    computed.openHoles.forEach((oh) => {
+      if (oh.topDepthFt > t && oh.topDepthFt < b) transitions.add(oh.topDepthFt);
+      if (oh.bottomDepthFt > t && oh.bottomDepthFt < b) transitions.add(oh.bottomDepthFt);
+    });
+    const stops = [...transitions].sort((a, z) => a - z);
+    const leftPts: string[] = [];
+    const rightPts: string[] = [];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const d0 = stops[i];
+      const d1 = stops[i + 1];
+      if (d1 <= d0 + 0.05) continue;
+      const hw = Math.max(5, getBoreHwAtDepth((d0 + d1) / 2) - insetPx);
+      const y0 = depthToY(d0);
+      const y1s = depthToY(d1);
+      leftPts.push(`${(CX - hw).toFixed(1)},${y0.toFixed(1)}`);
+      leftPts.push(`${(CX - hw).toFixed(1)},${y1s.toFixed(1)}`);
+      rightPts.unshift(`${(CX + hw).toFixed(1)},${y0.toFixed(1)}`);
+      rightPts.unshift(`${(CX + hw).toFixed(1)},${y1s.toFixed(1)}`);
+    }
+    if (leftPts.length < 2) {
+      const hw = Math.max(5, getBoreHwAtDepth((t + b) / 2) - insetPx);
+      const y0 = depthToY(t);
+      const y1s = depthToY(b);
+      return `${(CX - hw).toFixed(1)},${y0.toFixed(1)} ${(CX + hw).toFixed(1)},${y0.toFixed(1)} ${(CX + hw).toFixed(1)},${y1s.toFixed(1)} ${(CX - hw).toFixed(1)},${y1s.toFixed(1)}`;
+    }
+    return [...leftPts, ...rightPts].join(' ');
+  };
+
+  // Diameter-true geometry for every Open Hole section (guaranteed >= any overlapping casing!)
+  const openHoleGeoms = useMemo(() => {
+    return computed.openHoles
+      .filter((oh) => oh.bottomDepthFt > oh.topDepthFt)
+      .map((oh, idx) => {
+        const topY = depthToY(oh.topDepthFt);
+        const botY = depthToY(oh.bottomDepthFt);
+        const span = Math.max(0, botY - topY);
+        const ohHw = computeOpenHoleHalfWidth(
+          oh.size,
+          sortedCasings,
+          casingHalfWidths,
+          oh.topDepthFt,
+          oh.bottomDepthFt
+        );
+        const steps = Math.max(8, Math.round(span / 7.5));
+        const leftPts: string[] = [];
+        const rightPts: string[] = [];
+        const leftSegs: string[] = [];
+        const rightSegs: string[] = [];
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const y = topY + t * span;
+          const env =
+            Math.sin(Math.PI * Math.min(1, t * 7)) *
+            Math.sin(Math.PI * Math.min(1, (1 - t) * 7));
+          const taper = i === 0 || i === steps ? 0 : Math.max(0.45, env);
+          const seed = idx * 1.9;
+          const dxL =
+            (Math.sin(i * 1.55 + 0.4 + seed) * 2.3 +
+              Math.cos(i * 2.9 + seed) * 1.2) *
+            taper;
+          const dxR =
+            (Math.sin(i * 1.65 + 2.1 + seed) * 2.3 +
+              Math.cos(i * 2.75 + 1.2 + seed) * 1.2) *
+            taper;
+          const lx = (CX - ohHw + dxL).toFixed(1);
+          const rx = (CX + ohHw + dxR).toFixed(1);
+          const yStr = y.toFixed(1);
+          const cmd = i === 0 ? 'M' : 'L';
+          leftPts.push(`${lx},${yStr}`);
+          rightPts.push(`${rx},${yStr}`);
+          leftSegs.push(`${cmd} ${lx} ${yStr}`);
+          rightSegs.push(`${cmd} ${rx} ${yStr}`);
+        }
+        return {
+          oh,
+          idx,
+          topY,
+          botY,
+          span,
+          ohHw,
+          borePoly: [...leftPts, ...[...rightPts].reverse()].join(' '),
+          leftPath: leftSegs.join(' '),
+          rightPath: rightSegs.join(' '),
+        };
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [computed.openHoles, sortedCasings, casingHalfWidths, maxDepthFt, bottomY]);
+
+  // Non-overlapping, OD-proportional, depth-aware layout for all tubing runs, pup joints, tools & pumps
+  const stringLayout = useMemo(
+    () =>
+      computeVisualStringLayout(
+        computed.tubing,
+        depthToY,
+        TOP_Y,
+        bottomY,
+        prodHw,
+        getBoreHwAtDepth
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [computed.tubing, computed.openHoles, sortedCasings, casingHalfWidths, maxDepthFt, bottomY, prodHw]
+  );
+
+  // Build dynamic collision-free callouts for ALL casings/liners, distinct tubing runs, tools, pumps, EOT, barriers & perforations
+  const liveCallouts = useMemo(() => {
+    interface CalloutAnchor {
+      xFrom: number;
+      trueY: number;
+      colorHex: string;
+    }
+    interface RawCallout {
+      id: string;
+      hoverKey: string;
+      category: SelectedSketchElement['category'];
+      rawY: number;
+      xFrom: number;
+      title: string;
+      sub: string;
+      subLines?: string[];
+      extraAnchors?: CalloutAnchor[];
+      colorHex: string;
+    }
+
+    const items: RawCallout[] = [];
+
+    // Casings & Liners (Liners get BOTH TOL Hanger callout AND Liner Shoe callout!)
+    sortedCasings.forEach((csg, idx) => {
+      const hw = casingHalfWidths[Math.min(idx, casingHalfWidths.length - 1)];
+      const prevHw = idx > 0 ? casingHalfWidths[idx - 1] : hw + 10;
+      const runInfo = getCasingRunInfo(csg);
+      const shoeY = Math.max(TOP_Y + 18, depthToY(csg.shoeDepthFt));
+
+      if (runInfo.isLiner) {
+        const tolY = Math.min(shoeY - 14, Math.max(TOP_Y + 8, depthToY(runInfo.topDepthFt)));
+        items.push({
+          id: `c-tol-${csg.id}`,
+          hoverKey: csg.id,
+          category: 'casing',
+          rawY: tolY,
+          xFrom: CX + prevHw + 2,
+          title: `${csg.size} Liner Hanger (TOL) @ ${runInfo.topDepthFt.toLocaleString()}' MD`,
+          sub: `${csg.weightPpf} ppf · ${csg.grade}`,
+          colorHex: csg.colorHex,
+        });
+      }
+
+      items.push({
+        id: `c-${csg.id}`,
+        hoverKey: csg.id,
+        category: 'casing',
+        rawY: shoeY,
+        xFrom: CX + hw + 8,
+        title: `${csg.size} ${runInfo.isLiner ? 'Liner ' : ''}Shoe @ ${csg.shoeDepthFt.toLocaleString()}' MD`,
+        sub: `${csg.weightPpf} ppf · ${csg.grade} · ${runInfo.displayTop}`,
+        colorHex: csg.colorHex,
+      });
+    });
+
+    // Tubing runs (call out first run AND any subsequent tubing run with a different OD/size) & ALL downhole tools
+    let lastLabeledTubingKey: string | null = null;
+    let lastPlacedBotY: number | null = null;
+    let lastPlacedHw = 8;
+
+    computed.tubing.forEach((row) => {
+      if (row.kind === 'datum') return;
+      const layout = stringLayout.get(row.id);
+
+      if (row.kind === 'hanger') {
+        items.push({
+          id: `c-${row.id}`,
+          hoverKey: row.id,
+          category: 'tubing',
+          rawY: TOP_Y - 2,
+          xFrom: CX + 40,
+          title: row.description,
+          sub: `RKB ${computed.header.rkbFt}' · KB ${computed.header.kbFt}' / GL ${computed.header.glFt}'`,
+          colorHex: row.colorHex,
+        });
+        return;
+      }
+
+      if (layout) {
+        lastPlacedBotY = layout.visBotY;
+        lastPlacedHw = Math.max(layout.pipeHw, layout.toolHw);
+      }
+
+      if (row.kind === 'tubing') {
+        const sizeKey = `${layout ? layout.odIn.toFixed(2) : row.maxOd}|${row.description.trim().toLowerCase()}`;
+        if (lastLabeledTubingKey === null || sizeKey !== lastLabeledTubingKey) {
+          lastLabeledTubingKey = sizeKey;
+          const midY = layout ? layout.visMidY : depthToY((row.topDepthFt + row.bottomDepthFt) / 2);
+          const xAnchor = CX + (layout ? layout.pipeHw : 7.5) + 3;
+          items.push({
+            id: `c-${row.id}`,
+            hoverKey: row.id,
+            category: 'tubing',
+            rawY: midY,
+            xFrom: xAnchor,
+            title: row.description,
+            sub: `${row.joints} jts (${row.lengthFt.toLocaleString()}')`,
+            colorHex: row.colorHex,
+          });
+        }
+      } else {
+        const stateTag =
+          row.kind === 'ssd'
+            ? ` [${row.valveState === 'open' ? 'OPEN' : 'SHUT'}]`
+            : '';
+        const midY = layout ? layout.visMidY : depthToY(row.topDepthFt);
+        const itemBoreHw =
+          layout?.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+        const toolAnchorHw =
+          row.kind === 'packer' || row.kind === 'tac'
+            ? itemBoreHw
+            : layout
+            ? Math.max(layout.toolHw, layout.pipeHw) + 2
+            : 14;
+        items.push({
+          id: `c-${row.id}`,
+          hoverKey: row.id,
+          category: 'tubing',
+          rawY: midY,
+          xFrom: CX + toolAnchorHw,
+          title: `${row.description}${stateTag}`,
+          sub: `@ ${Math.round(row.topDepthFt).toLocaleString()}' MD`,
+          colorHex: row.colorHex,
+        });
+      }
+    });
+
+    // Pump-Specs-driven Sucker Rod String & Seated SRP Insert Pump callouts (drawn directly from Pump Specs at target PSN!)
+    if (computed.pumpSpecsSrp && !computed.srpRow) {
+      const psnSrp = computed.pumpSpecsSrp;
+      const psnL = stringLayout.get(psnSrp.targetPsn.id);
+      if (psnL) {
+        const rawScaledH = Math.abs(
+          depthToY(psnSrp.targetPsn.bottomDepthFt + psnSrp.pumpLengthFt) -
+            depthToY(psnSrp.targetPsn.bottomDepthFt)
+        );
+        const scaledPumpH = Math.max(15, Math.min(28, rawScaledH * 2.2 + 12));
+        const isTopHd = psnSrp.seatMode === 'top_hold_down';
+        const pumpTopY = isTopHd
+          ? psnL.visBotY + 0.5
+          : Math.max(TOP_Y + 18, psnL.visTopY - scaledPumpH);
+        const pumpBotY = isTopHd
+          ? Math.min(bottomY - 8, psnL.visBotY + scaledPumpH)
+          : psnL.visTopY - 0.5;
+        const rodMidY = TOP_Y + Math.max(24, (psnL.visTopY - TOP_Y) * 0.42);
+        const srpHw = Math.max(4.4, Math.min(psnL.pipeHw - 0.5, psnL.toolHw * 0.52));
+        items.push({
+          id: 'c-pump-specs-rods',
+          hoverKey: 'pump-specs-rods',
+          category: 'tubing',
+          rawY: rodMidY,
+          xFrom: CX + 2,
+          title: 'Sucker Rod String (API 11B)',
+          sub: psnSrp.rodSummary
+            ? psnSrp.rodSummary
+            : `Surface → ${Math.round(psnSrp.targetPsn.topDepthFt).toLocaleString()}' MD`,
+          colorHex: '5B21B6',
+        });
+        items.push({
+          id: 'c-pump-specs-srp',
+          hoverKey: 'pump-specs-srp',
+          category: 'tubing',
+          rawY: (pumpTopY + pumpBotY) / 2,
+          xFrom: CX + srpHw + 2,
+          title: 'SRP Insert Pump',
+          sub: `Seated @ PSN #${psnSrp.targetPsn.itemNo} (${Math.round(psnSrp.targetPsn.topDepthFt).toLocaleString()}' MD)`,
+          colorHex: '7C3AED',
+        });
+      }
+    }
+
+    // End of Tubing (EOT) callout matching executive concise layout
+    if (computed.eotFt > computed.header.rkbFt && lastPlacedBotY !== null) {
+      const eotBoreHw = getBoreHwAtDepth(computed.eotFt);
+      items.push({
+        id: 'c-eot',
+        hoverKey: 'eot',
+        category: 'tubing',
+        rawY: lastPlacedBotY,
+        xFrom: CX + Math.min(eotBoreHw - 1.5, lastPlacedHw + 2),
+        title: `EOT @ ${computed.eotFt.toLocaleString(undefined, { maximumFractionDigits: 2 })}' MD`,
+        sub: '',
+        colorHex: '1D4ED8',
+      });
+    }
+
+    // Perforations — group contiguous intervals sharing the SAME zone name with clean sequential A/B/C/D/E IDs
+    const perfDisp = buildPerfDisplayGroups(computed.perforations, computed.barriers);
+    perfDisp.zoneGroups.forEach((zGroup, gIdx) => {
+      const sortedGroup = [...zGroup.items].sort((a, b) => a.fromFt - b.fromFt);
+      const primary = sortedGroup[0];
+      const pal = getPerfStatusPalette(primary.status);
+
+      if (sortedGroup.length === 1) {
+        const perfHw = getBoreHwAtDepth((primary.fromFt + primary.toFt) / 2);
+        const perfJetLen = Math.max(15, Math.min(26, perfHw * 0.78));
+        const statusSuffix = pal.isIsolated ? '' : ` (${pal.badgeText})`;
+        items.push({
+          id: `c-${primary.id}`,
+          hoverKey: primary.id,
+          category: 'perf',
+          rawY: depthToY((primary.fromFt + primary.toFt) / 2),
+          xFrom: CX + perfHw + perfJetLen,
+          title: `Zone ${zGroup.code}: ${primary.zone}`,
+          sub: `${primary.fromFt.toLocaleString()}'–${primary.toFt.toLocaleString()}' · ${primary.intervalFt}'${statusSuffix}`,
+          colorHex: pal.primaryHex,
+        });
+        return;
+      }
+
+      const allSameStatus = sortedGroup.every((p) => p.status === primary.status);
+      const zoneName = (primary.zone || zGroup.code).trim();
+      const anchors = sortedGroup.map((p) => {
+        const pHw = getBoreHwAtDepth((p.fromFt + p.toFt) / 2);
+        const pJetLen = Math.max(15, Math.min(26, pHw * 0.78));
+        return {
+          xFrom: CX + pHw + pJetLen,
+          trueY: depthToY((p.fromFt + p.toFt) / 2),
+          colorHex: getPerfStatusPalette(p.status).primaryHex,
+        };
+      });
+      const avgY = anchors.reduce((acc, a) => acc + a.trueY, 0) / anchors.length;
+
+      // Build compact wrapped interval lines underneath the single zone name (2 intervals per line, no Σ clutter)
+      const intervalTokens = sortedGroup.map((p) => {
+        const stTag = allSameStatus ? '' : ` [${getPerfStatusPalette(p.status).badgeText}]`;
+        return `${p.fromFt.toLocaleString()}'–${p.toFt.toLocaleString()}'${stTag}`;
+      });
+      const subLines: string[] = [];
+      for (let i = 0; i < intervalTokens.length; i += 2) {
+        subLines.push(intervalTokens.slice(i, i + 2).join(', '));
+      }
+
+      items.push({
+        id: `c-perfgrp-${gIdx}-${zoneName.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`,
+        hoverKey: primary.id,
+        category: 'perf',
+        rawY: avgY,
+        xFrom: anchors[0].xFrom,
+        title: allSameStatus && !pal.isIsolated ? `${zoneName} (${pal.badgeText})` : zoneName,
+        sub: subLines.join(' · '),
+        subLines,
+        extraAnchors: anchors,
+        colorHex: pal.primaryHex,
+      });
+    });
+
+    // Downhole Barriers & Plugs
+    computed.barriers.forEach((bar) => {
+      const barAnchorDepth =
+        bar.kind === 'cement_plug' && bar.bottomDepthFt > bar.topDepthFt
+          ? (bar.topDepthFt + bar.bottomDepthFt) / 2
+          : bar.topDepthFt;
+      const barHw = getBoreHwAtDepth(barAnchorDepth);
+      const barVis = getBarrierVisualLayout(bar);
+      items.push({
+        id: `c-${bar.id}`,
+        hoverKey: bar.id,
+        category: 'barrier',
+        rawY: barVis.visY,
+        xFrom: CX + (bar.kind === 'tubing_plug' ? Math.min(barHw, 8) : barHw),
+        title: bar.label,
+        sub:
+          bar.kind === 'cement_plug' && bar.bottomDepthFt > bar.topDepthFt
+            ? `${bar.topDepthFt.toLocaleString()}'–${bar.bottomDepthFt.toLocaleString()}' MD (${bar.lengthFt}')`
+            : `@ ${bar.topDepthFt.toLocaleString()}' MD${bar.cementCapFt ? ` + ${bar.cementCapFt}' cmt` : ''}`,
+        colorHex: bar.colorHex,
+      });
+    });
+
+    // TD
+    const deepestOhHw =
+      openHoleGeoms.length > 0
+        ? openHoleGeoms[openHoleGeoms.length - 1].ohHw
+        : prodHw;
+    items.push({
+      id: 'c-td',
+      hoverKey: 'td',
+      category: 'casing',
+      rawY: depthToY(computed.header.tdMdFt),
+      xFrom: CX + Math.max(prodHw, deepestOhHw) + 6,
+      title: `TD @ ${computed.header.tdMdFt.toLocaleString()}' MD`,
+      sub: computed.header.targetFormation?.trim()
+        ? `${Math.round(trajectory.tdTvdFt).toLocaleString()}' TVD · ${computed.header.targetFormation.trim()}`
+        : `${Math.round(trajectory.tdTvdFt).toLocaleString()}' TVD`,
+      colorHex: '0F172A',
+    });
+
+    const minGap = Math.min(48, Math.max(31, plotH / Math.max(10, items.length + 1)));
+    const resolvedY = resolveCalloutYPositions(
+      items.map((it) => ({ id: it.id, rawY: it.rawY })),
+      TOP_Y - 6,
+      bottomY + 6,
+      minGap
+    );
+
+    // Give extra breathing room below any multi-line grouped perforation callout
+    const orderedForPad = items
+      .map((it) => ({
+        id: it.id,
+        y: resolvedY.get(it.id) ?? it.rawY,
+        extraH: it.subLines && it.subLines.length > 1 ? (it.subLines.length - 1) * 10.5 : 0,
+      }))
+      .sort((a, b) => a.y - b.y);
+    for (let i = 1; i < orderedForPad.length; i++) {
+      const neededGap = minGap + orderedForPad[i - 1].extraH;
+      if (orderedForPad[i].y < orderedForPad[i - 1].y + neededGap) {
+        orderedForPad[i].y = orderedForPad[i - 1].y + neededGap;
+      }
+    }
+    if (
+      orderedForPad.length > 0 &&
+      orderedForPad[orderedForPad.length - 1].y + orderedForPad[orderedForPad.length - 1].extraH > bottomY + 6
+    ) {
+      orderedForPad[orderedForPad.length - 1].y =
+        bottomY + 6 - orderedForPad[orderedForPad.length - 1].extraH;
+      for (let i = orderedForPad.length - 2; i >= 0; i--) {
+        const neededGap = minGap + orderedForPad[i].extraH;
+        if (orderedForPad[i].y > orderedForPad[i + 1].y - neededGap) {
+          orderedForPad[i].y = orderedForPad[i + 1].y - neededGap;
+        }
+      }
+    }
+    const finalYMap = new Map(orderedForPad.map((o) => [o.id, o.y]));
+
+    const overrides = computed.calloutOverrides ?? {};
+    return items.map((it) => {
+      const ov = overrides[it.id];
+      const customTitle = ov?.title?.trim();
+      const customSub = ov?.sub?.trim();
+      const lines = customSub
+        ? customSub.split(/\n| · (?=\d)/).map((s) => s.trim()).filter(Boolean)
+        : it.subLines && it.subLines.length > 0
+        ? it.subLines
+        : [it.sub];
+      return {
+        ...it,
+        defaultTitle: it.title,
+        defaultSub: it.sub,
+        title: customTitle || it.title,
+        sub: customSub || it.sub,
+        renderSubLines: lines,
+        hasOverride: Boolean(customTitle || customSub),
+        trueY: it.rawY,
+        labelY: finalYMap.get(it.id) ?? resolvedY.get(it.id) ?? it.rawY,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [computed, sortedCasings, casingHalfWidths, stringLayout, maxDepthFt, prodHw, plotH, bottomY, trajectory.tdTvdFt]);
+
+  const depthTicks = useMemo(() => {
+    const step = maxDepthFt <= 4500 ? 500 : 1000;
+    const ticks: number[] = [];
+    for (let d = 0; d <= maxDepthFt; d += step) ticks.push(d);
+    return ticks;
+  }, [maxDepthFt]);
+
+  const handleStartNewWell = () => {
+    setModel(createBlankCompletionModel());
+    setLastExport(null);
+    setSketchMode('vertical');
+    setShowEditor(true);
+    setInternalRequestedStep({ tab: 'survey', nonce: Date.now() });
+    onActiveStepChange?.('survey');
+    setSaveToast('Started a new blank well — follow Steps 1 to 4 (Survey → Casing → String → Pump)');
+    window.setTimeout(() => setSaveToast(null), 3500);
+  };
+
+  const handleSaveCurrentWell = async () => {
+    const next = saveWellToStorage(model);
+    setSavedWells(next);
+    if (cloudUser) {
+      setSyncBusy(true);
+      try {
+        await saveWellToCloud(model, computed);
+        setSaveToast(`Synced Well ${model.header.well} to Cloud`);
+      } catch (err) {
+        console.error('Cloud well save failed:', err);
+        setSaveToast(`Saved ${model.header.well} locally (cloud offline)`);
+      } finally {
+        setSyncBusy(false);
+      }
+    } else {
+      setSaveToast(`Saved Well ${model.header.well} locally`);
+    }
+    window.setTimeout(() => setSaveToast(null), 2800);
+  };
+
+  const handleSaveAndViewSketch = async () => {
+    await handleSaveCurrentWell();
+    window.requestAnimationFrame(() => {
+      sketchStageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleSaveCalloutOverride = () => {
+    if (!editingCallout) return;
+    const nextTitle = editingCallout.titleDraft.trim();
+    const nextSub = editingCallout.subDraft.trim();
+    const isDefault =
+      (!nextTitle || nextTitle === editingCallout.defaultTitle) &&
+      (!nextSub || nextSub === editingCallout.defaultSub);
+    setModel((prev) => {
+      const nextMap = { ...(prev.calloutOverrides ?? {}) };
+      if (isDefault) {
+        delete nextMap[editingCallout.id];
+      } else {
+        nextMap[editingCallout.id] = {
+          title: nextTitle && nextTitle !== editingCallout.defaultTitle ? nextTitle : undefined,
+          sub: nextSub && nextSub !== editingCallout.defaultSub ? nextSub : undefined,
+        };
+      }
+      return { ...prev, calloutOverrides: nextMap };
+    });
+    setEditingCallout(null);
+    setSaveToast('Sketch label updated');
+    window.setTimeout(() => setSaveToast(null), 2200);
+  };
+
+  const handleResetCalloutOverride = (id: string) => {
+    setModel((prev) => {
+      const nextMap = { ...(prev.calloutOverrides ?? {}) };
+      delete nextMap[id];
+      return { ...prev, calloutOverrides: nextMap };
+    });
+    setEditingCallout(null);
+    setSaveToast('Label reset to auto');
+    window.setTimeout(() => setSaveToast(null), 2000);
+  };
+
+  const handleGoogleSignIn = async () => {
+    try {
+      await signInWithGoogle();
+      setSaveToast('Cloud Sync connected');
+      window.setTimeout(() => setSaveToast(null), 2400);
+    } catch (err) {
+      console.error('Google Sign-In failed:', err);
+      setSaveToast('Sign-in cancelled');
+      window.setTimeout(() => setSaveToast(null), 2400);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutUser();
+    setSaveToast('Signed out · Local offline mode');
+    window.setTimeout(() => setSaveToast(null), 2400);
+  };
+
+  const handleApplyCatalogTubing = (spec: StandardTubingSpec) => {
+    const computedDrift = spec.driftIdIn ?? getApiTubingDriftId(spec.size, spec.minId);
+    setModel((prev) => ({
+      ...prev,
+      tubing: prev.tubing.map((row) =>
+        row.kind === 'tubing'
+          ? {
+              ...row,
+              description: spec.description,
+              minId: spec.minId,
+              maxOd: spec.maxOd,
+              driftId: computedDrift,
+            }
+          : row
+      ),
+    }));
+    setSaveToast(`Applied ${spec.label} · Drift ID ${computedDrift}"`);
+    window.setTimeout(() => setSaveToast(null), 2800);
+  };
+
+  const handleApplyCatalogCasing = (spec: StandardCasingSpec) => {
+    setModel((prev) => {
+      const last = prev.casings[prev.casings.length - 1];
+      return {
+        ...prev,
+        casings: [
+          ...prev.casings,
+          {
+            id: `csg-${Date.now()}`,
+            size: spec.size,
+            weightPpf: spec.weightPpf,
+            grade: spec.grade,
+            shoeDepthFt: last ? last.shoeDepthFt + 800 : 5000,
+            top: 'Surface',
+            isLiner: false,
+            topDepthFt: 0,
+            driftIdIn: spec.driftIdIn,
+            sectionLabel: spec.defaultSectionLabel,
+            colorHex: spec.defaultColorHex,
+          },
+        ],
+      };
+    });
+    setSaveToast(`Added ${spec.size} ${spec.weightPpf}# ${spec.grade} casing`);
+    window.setTimeout(() => setSaveToast(null), 2400);
+  };
+
+  const handleApplyCatalogHanger = (spec: StandardHangerSpec) => {
+    const computedDrift = getApiTubingDriftId(spec.tubingSize ?? spec.description, spec.minId);
+    setModel((prev) => {
+      const hasHanger = prev.tubing.some((t) => t.kind === 'hanger');
+      if (hasHanger) {
+        return {
+          ...prev,
+          tubing: prev.tubing.map((row) =>
+            row.kind === 'hanger'
+              ? {
+                  ...row,
+                  description: spec.description,
+                  minId: spec.minId,
+                  maxOd: spec.maxOd,
+                  driftId: computedDrift,
+                  hangerType: spec.hangerType,
+                }
+              : row
+          ),
+        };
+      }
+      return {
+        ...prev,
+        tubing: [
+          prev.tubing[0],
+          {
+            id: `tbg-hanger-${Date.now()}`,
+            itemNo: '1',
+            joints: '1',
+            description: spec.description,
+            minId: spec.minId,
+            maxOd: spec.maxOd,
+            driftId: computedDrift,
+            lengthFt: 1,
+            kind: 'hanger',
+            colorHex: '475569',
+            hangerType: spec.hangerType,
+          },
+          ...prev.tubing.slice(1),
+        ],
+      };
+    });
+    setSaveToast(`Updated Hanger → ${spec.code}`);
+    window.setTimeout(() => setSaveToast(null), 2400);
+  };
+
+  const handleApplyCatalogPacker = (spec: StandardPackerSpec) => {
+    setModel((prev) => {
+      const nextRows = [
+        ...prev.tubing,
+        {
+          id: `tbg-packer-${Date.now()}`,
+          itemNo: String(prev.tubing.length),
+          joints: '1',
+          description: spec.description,
+          minId: spec.minId,
+          driftId: spec.driftIdIn,
+          maxOd: spec.maxOd,
+          lengthFt: spec.lengthFt,
+          kind: 'packer' as const,
+          colorHex:
+            spec.packerProfile === 'esp_bypass'
+              ? '0369A1'
+              : spec.vendor === 'Giant Oil Tools'
+              ? '0F766E'
+              : '1E293B',
+          packerProfile: spec.packerProfile,
+          vendor: spec.vendor,
+          toolCode: spec.code,
+          setMethod: spec.settingMethod,
+          setPressurePsi: spec.setPressurePsi,
+          setWeightNote: spec.setWeightNote,
+          releaseMethod: spec.releaseMethod,
+          releaseForceLbs: spec.releaseForceLbs,
+          releasePressurePsi: spec.releasePressurePsi,
+          shearPinInfo: spec.shearPinInfo,
+          diffPressurePsi: spec.diffPressurePsi,
+          maxTempF: spec.maxTempF,
+        },
+      ];
+      let num = 1;
+      return {
+        ...prev,
+        tubing: nextRows.map((r) =>
+          r.kind === 'datum' ? { ...r, itemNo: '—' } : { ...r, itemNo: String(num++) }
+        ),
+      };
+    });
+    const vendorTag = spec.vendor && spec.vendor !== 'API 11D1 Standard' ? `${spec.vendor} · ` : '';
+    setSaveToast(`Inserted ${vendorTag}${spec.code} · Drift ${spec.driftIdIn}"`);
+    window.setTimeout(() => setSaveToast(null), 3200);
+  };
+
+  const handleApplyCatalogToolSpec = (spec: StandardCompletionToolSpec) => {
+    const eq = EQUIPMENT_LIBRARY.find((e) => e.kind === spec.kind);
+    const driftId =
+      spec.driftIdIn ??
+      resolveToolDriftIdIn({
+        kind: spec.kind,
+        description: spec.description,
+        minId: spec.minId,
+        maxOd: spec.maxOd,
+        toolCode: spec.id.toUpperCase(),
+      });
+    setModel((prev) => {
+      const nextRows = [
+        ...prev.tubing,
+        {
+          id: `tbg-${spec.kind}-${Date.now()}`,
+          itemNo: String(prev.tubing.length),
+          joints: '1',
+          description: spec.description,
+          minId: spec.minId,
+          driftId,
+          maxOd: spec.maxOd,
+          lengthFt: spec.lengthFt,
+          kind: spec.kind,
+          colorHex: spec.vendor === 'Giant Oil Tools' ? '0F766E' : eq?.defaultColorHex ?? '475569',
+          valveState: spec.valveState ?? eq?.defaultValveState,
+          vendor: spec.vendor,
+          toolCode: spec.id.toUpperCase(),
+          setMethod: spec.setMethod,
+          releaseMethod: spec.releaseMethod,
+        },
+      ];
+      let num = 1;
+      return {
+        ...prev,
+        tubing: nextRows.map((r) =>
+          r.kind === 'datum' ? { ...r, itemNo: '—' } : { ...r, itemNo: String(num++) }
+        ),
+      };
+    });
+    const driftLabel = driftId && driftId !== '—' ? ` · Drift ${driftId}"` : '';
+    setSaveToast(`Inserted ${spec.apiSpec} · ${spec.description.slice(0, 26)}${driftLabel}`);
+    window.setTimeout(() => setSaveToast(null), 2800);
+  };
+
+  const handleApplyCatalogLiftKind = (kind: TubingComponentKind) => {
+    const sized = buildSizedEquipmentFromCatalog(kind, '3-1/2"', 'L-80');
+    const driftId = resolveToolDriftIdIn({
+      kind,
+      description: sized.description,
+      minId: sized.minId,
+      maxOd: sized.maxOd,
+    });
+    setModel((prev) => {
+      const nextRows = [
+        ...prev.tubing,
+        {
+          id: `tbg-${kind}-${Date.now()}`,
+          itemNo: String(prev.tubing.length),
+          joints: sized.joints,
+          description: sized.description,
+          minId: sized.minId,
+          driftId,
+          maxOd: sized.maxOd,
+          lengthFt: sized.lengthFt,
+          kind,
+          colorHex: sized.colorHex,
+          valveState: sized.valveState,
+        },
+      ];
+      let num = 1;
+      return {
+        ...prev,
+        tubing: nextRows.map((r) =>
+          r.kind === 'datum' ? { ...r, itemNo: '—' } : { ...r, itemNo: String(num++) }
+        ),
+      };
+    });
+    const driftLabel = driftId && driftId !== '—' ? ` · Drift ${driftId}"` : '';
+    setSaveToast(`Inserted ${sized.description.slice(0, 28)}${driftLabel}`);
+    window.setTimeout(() => setSaveToast(null), 2600);
+  };
+
+  const handleExportJson = () => {
+    const safeWell = (model.header.well || 'Well').replace(/[^A-Za-z0-9_-]/g, '_');
+    const payload = {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      ...model,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Well_${safeWell}.wbs.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    setSaveToast(`Exported Well_${safeWell}.wbs.json to share`);
+    window.setTimeout(() => setSaveToast(null), 2600);
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        const blank = createBlankCompletionModel();
+        if (parsed && parsed.header && Array.isArray(parsed.tubing) && Array.isArray(parsed.casings)) {
+          setModel({
+            ...blank,
+            ...parsed,
+            header: {
+              ...blank.header,
+              ...parsed.header,
+            },
+            labels: {
+              ...blank.labels,
+              ...(parsed.labels ?? {}),
+            },
+            barriers: Array.isArray(parsed.barriers) ? parsed.barriers : [],
+            perforations: Array.isArray(parsed.perforations) ? parsed.perforations : [],
+            survey: Array.isArray(parsed.survey) ? parsed.survey : blank.survey,
+            sidetrack: parsed.sidetrack ?? undefined,
+          });
+          setSaveToast(`Loaded ${parsed.header.well || file.name}`);
+          window.setTimeout(() => setSaveToast(null), 2600);
+        } else {
+          setSaveToast('File is not a valid WBS well JSON');
+          window.setTimeout(() => setSaveToast(null), 2800);
+        }
+      } catch {
+        setSaveToast('Invalid JSON file');
+        window.setTimeout(() => setSaveToast(null), 2500);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const getActiveSvg = (): SVGSVGElement | null =>
+    sketchMode === 'deviated' ? deviatedSvgRef.current : svgRef.current;
+
+  const notifyExport = (label: string, filename: string, url: string) => {
+    setLastExport({ label, filename, url });
+    setSaveToast(`${label} ready`);
+    window.setTimeout(() => setSaveToast(null), 2800);
+  };
+
+  const handleDownloadEditableHtml = () => {
+    setBusyExport('html');
+    try {
+      const url = exportStandaloneEditableHtml(model, logoDataUrl);
+      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      notifyExport('Editable HTML', `Well_${safeWell}_Editable_Platform.html`, url);
+    } catch (err) {
+      console.error('Editable HTML export failed:', err);
+    } finally {
+      window.setTimeout(() => setBusyExport(null), 600);
+    }
+  };
+
+  const handleDownloadExcel = async () => {
+    setBusyExport('excel');
+    try {
+      const url = await exportWellboreSketchExcel(computed, logoDataUrl, trajectory);
+      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      notifyExport('Classic Excel (.xlsx)', `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`, url);
+    } catch (err) {
+      console.error('Excel export failed:', err);
+      setSaveToast('Excel export failed — retry');
+      window.setTimeout(() => setSaveToast(null), 3000);
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    setBusyExport('pdf');
+    try {
+      const url = await exportWellborePdf(
+        computed,
+        trajectory,
+        getActiveSvg(),
+        logoDataUrl,
+        sketchMode
+      );
+      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      notifyExport('PDF Report (.pdf)', `Well_${safeWell}_Engineering_Report.pdf`, url);
+    } catch (err) {
+      console.error('PDF export failed:', err);
+      setSaveToast('PDF export failed — retry');
+      window.setTimeout(() => setSaveToast(null), 3000);
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    setBusyExport('word');
+    try {
+      const url = await exportWellboreWordDocx(
+        computed,
+        trajectory,
+        getActiveSvg(),
+        logoDataUrl,
+        sketchMode
+      );
+      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      notifyExport('Word Report (.docx)', `Well_${safeWell}_Completion_Report.docx`, url);
+    } catch (err) {
+      console.error('Word export failed:', err);
+      setSaveToast('Word export failed — retry');
+      window.setTimeout(() => setSaveToast(null), 3000);
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const handleDownloadImageFormat = async (format: 'png' | 'jpg' | 'svg') => {
+    const svg = getActiveSvg();
+    if (!svg) return;
+    setShowImageMenu(false);
+    setBusyExport('image');
+    try {
+      const viewLabel = sketchMode === 'deviated' ? 'Deviated_Trajectory' : 'Vertical_Sketch';
+      const url = await exportWellboreImage(svg, computed.header.well, viewLabel, format);
+      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      const ext = format === 'svg' ? 'svg' : `300DPI.${format}`;
+      notifyExport(
+        format === 'svg' ? 'Vector SVG' : `${format.toUpperCase()} 300 DPI`,
+        `Well_${safeWell}_${viewLabel}_${ext}`,
+        url
+      );
+    } catch (err) {
+      console.error('Image export failed:', err);
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const prodShoeY = depthToY(computed.prodCasing?.shoeDepthFt ?? 0);
+  const tdY = depthToY(computed.header.tdMdFt);
+  const hasSrp = Boolean(computed.srpRow || computed.pumpSpecsSrp);
+  const hasPcp = Boolean(computed.pcpRow);
+  const sssvRow = computed.tubing.find((t) => t.kind === 'sssv') ?? null;
+
+  return (
+    <div className="space-y-5">
+      {/* Offscreen crisp vector crest for PNG/Excel embedding */}
+      <div className="sr-only" aria-hidden="true">
+        <ElHamraLogoSvg
+          variant={logoVariant}
+          svgRef={logoSourceRef}
+          idPrefix="eho-sketch-src"
+          className="w-[400px] h-[460px]"
+        />
+      </div>
+
+      {/* Multi-Well Preset & File Management Strip */}
+      <div className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleStartNewWell}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Well</span>
+          </button>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Active Well:{' '}
+            <strong className="font-mono text-slate-900 dark:text-slate-100">
+              {model.header.well || 'NEW-1'}
+            </strong>
+          </span>
+          <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 p-0.5">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!historyMeta.canUndo}
+              title="Undo last change (Ctrl+Z)"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Undo</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!historyMeta.canRedo}
+              title="Redo change (Ctrl+Y)"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Redo</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 relative">
+          {saveToast && (
+            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mr-1">
+              {saveToast}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSaveCurrentWell()}
+            disabled={syncBusy}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap disabled:opacity-60"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{syncBusy ? 'Syncing...' : cloudUser ? 'Save to Cloud' : 'Save Well'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSavedMenu((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>
+              Wells ({cloudUser ? cloudWells.length + savedWells.length : savedWells.length})
+            </span>
+          </button>
+
+          {cloudUser ? (
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignOut()}
+              title={`Signed in as ${cloudUser.email ?? cloudUser.displayName ?? 'Engineer'} (Cloud Sync Active)`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 cursor-pointer whitespace-nowrap"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span className="max-w-[110px] truncate">
+                {cloudUser.displayName?.split(' ')[0] || 'Synced'}
+              </span>
+              <LogOut className="w-3 h-3 opacity-70" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignIn()}
+              title="Sign in with Google to sync saved wells & custom API standards across devices with offline cache"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-slate-900 dark:bg-blue-600 text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Cloud Sync Sign-In</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            title="Download well file (.wbs.json) to send to colleagues"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Share .json</span>
+          </button>
+
+          <input
+            ref={jsonInputRef}
+            type="file"
+            accept=".json,.wbs.json"
+            onChange={handleImportJson}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => jsonInputRef.current?.click()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            title="Open a colleague's saved well file (.wbs.json)"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Import .json</span>
+          </button>
+
+          {showSavedMenu && (
+            <div className="absolute right-0 top-10 z-30 w-80 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-2 space-y-2 max-h-96 overflow-y-auto">
+              <div>
+                <div className="px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1">
+                    {cloudUser ? <Cloud className="w-3 h-3" /> : <CloudOff className="w-3 h-3" />}
+                    Cloud Synced Wells ({cloudWells.length})
+                  </span>
+                </div>
+                {!cloudUser ? (
+                  <div className="px-2 py-2 text-[11px] text-slate-500">
+                    Sign in to sync wells across devices with offline persistence.
+                  </div>
+                ) : cloudWells.length === 0 ? (
+                  <div className="px-2 py-2 text-[11px] text-slate-400">
+                    No cloud wells saved yet. Click &ldquo;Save to Cloud&rdquo;.
+                  </div>
+                ) : (
+                  cloudWells.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModel({
+                            ...createBlankCompletionModel(),
+                            ...rec.model,
+                          });
+                          setShowSavedMenu(false);
+                        }}
+                        className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
+                      >
+                        {rec.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteWellFromCloud(rec.id)}
+                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        aria-label="Delete cloud well"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div>
+                <div className="px-2 py-1 text-[11px] font-semibold text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                  Local Browser Cache ({savedWells.length})
+                </div>
+                {savedWells.length === 0 ? (
+                  <div className="px-2 py-2 text-[11px] text-slate-400 text-center">
+                    No local wells saved yet.
+                  </div>
+                ) : (
+                  savedWells.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModel(rec.model);
+                          setShowSavedMenu(false);
+                        }}
+                        className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
+                      >
+                        {rec.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSavedWells(deleteSavedWell(rec.id))}
+                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        aria-label="Delete saved well"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Primary Action & View Mode Toolbar */}
+      <div className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          {/* Segmented View Toggle: Classic Vertical Sketch vs Deviated Trajectory */}
+          <div
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700"
+            role="tablist"
+            aria-label="Schematic View Mode"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sketchMode === 'vertical'}
+              onClick={() => setSketchMode('vertical')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                sketchMode === 'vertical'
+                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Classic Vertical Sketch (A4)</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sketchMode === 'deviated'}
+              onClick={() => setSketchMode('deviated')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                sketchMode === 'deviated'
+                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>Deviated Survey View ({trajectory.maxIncDeg.toFixed(1)}°)</span>
+            </button>
+          </div>
+
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+              {computed.header.well}
+            </span>
+            <span> · {computed.activeLiftType} · Editable HTML + Multi-Format Export</span>
+            {lastExport && (
+              <>
+                {' · '}
+                <a
+                  href={lastExport.url}
+                  download={lastExport.filename}
+                  className="text-emerald-700 dark:text-emerald-400 underline font-medium"
+                >
+                  Save {lastExport.filename}
+                </a>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 relative">
+          <button
+            type="button"
+            onClick={() => setShowApiCatalog((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showApiCatalog
+                ? 'bg-blue-700 text-white border-blue-700'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>{showApiCatalog ? 'Hide Tools & Packers DB' : 'API / Giant / Global DB'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowManual((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showManual
+                ? 'bg-emerald-900 text-white border-emerald-900 dark:bg-emerald-700 dark:border-emerald-700'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>{showManual ? 'Hide Manual' : 'Manual'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowEditor((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showEditor
+                ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <PencilLine className="w-3.5 h-3.5" />
+            <span>{showEditor ? 'Hide Editor' : 'Edit Well'}</span>
+          </button>
+
+          <span
+            aria-hidden="true"
+            className="hidden sm:inline-block w-px h-6 bg-slate-200 dark:bg-slate-700 mx-0.5"
+          />
+
+          {/* 1. Standalone Offline Editable HTML Platform */}
+          <button
+            type="button"
+            onClick={handleDownloadEditableHtml}
+            disabled={busyExport !== null}
+            title="Download full self-contained offline Editable HTML platform (works without internet, with built-in Excel/Word/PDF/Image exports)"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            {busyExport === 'html' ? <Check className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+            <span>{busyExport === 'html' ? 'Saving HTML...' : 'Editable HTML'}</span>
+          </button>
+
+          {/* 2. Classic Editable Excel (.xlsx) */}
+          <button
+            type="button"
+            onClick={handleDownloadExcel}
+            disabled={busyExport !== null}
+            title="Export classic formula-linked editable Excel workbook (.xlsx)"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-emerald-800 hover:bg-emerald-900 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>{busyExport === 'excel' ? 'Building...' : 'Excel (.xlsx)'}</span>
+          </button>
+
+          {/* 3. Native A4 PDF Report (.pdf) */}
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={busyExport !== null}
+            title="Download 2-page A4 Engineering PDF (HD Sketch + Vector Completion & Survey Dossier)"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-rose-700 hover:bg-rose-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{busyExport === 'pdf' ? 'Building...' : 'PDF'}</span>
+          </button>
+
+          {/* 4. Native Microsoft Word Report (.docx) */}
+          <button
+            type="button"
+            onClick={handleDownloadWord}
+            disabled={busyExport !== null}
+            title="Download editable Microsoft Word document (.docx) with embedded HD sketch & engineering tables"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{busyExport === 'word' ? 'Building...' : 'Word (.docx)'}</span>
+          </button>
+
+          {/* 5. High-Res Images (PNG 300 DPI / JPG / Vector SVG / Print) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowImageMenu((v) => !v)}
+              disabled={busyExport !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>{busyExport === 'image' ? 'Rendering...' : 'Image / Print ▾'}</span>
+            </button>
+            {showImageMenu && (
+              <div className="absolute right-0 top-10 z-30 w-48 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1.5 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadImageFormat('png')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>PNG Image (300 DPI)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadImageFormat('jpg')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
+                  <span>JPG Image (300 DPI)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadImageFormat('svg')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Vector SVG (.svg)</span>
+                </button>
+                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImageMenu(false);
+                    window.print();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Print A4 Sheet</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Dynamic API Standards Database Browser */}
+      {showApiCatalog && (
+        <ApiStandardsBrowser
+          customStandards={customStandards}
+          isSignedIn={Boolean(cloudUser)}
+          onApplyTubing={handleApplyCatalogTubing}
+          onApplyCasing={handleApplyCatalogCasing}
+          onApplyHanger={handleApplyCatalogHanger}
+          onApplyPacker={handleApplyCatalogPacker}
+          onApplyToolSpec={handleApplyCatalogToolSpec}
+          onApplyLiftKind={handleApplyCatalogLiftKind}
+          onSaveCustomStandard={async (input) => {
+            await saveApiStandardToCloud(input);
+            setSaveToast(`Saved ${input.code} to Cloud API DB`);
+            window.setTimeout(() => setSaveToast(null), 2600);
+          }}
+          onDeleteCustomStandard={async (id) => {
+            await deleteApiStandardFromCloud(id);
+            setSaveToast('Removed custom standard');
+            window.setTimeout(() => setSaveToast(null), 2200);
+          }}
+          onClose={() => setShowApiCatalog(false)}
+        />
+      )}
+
+      {/* Bilingual Engineering Manual & Symbol Catalog */}
+      {showManual && <CompletionManualCatalog />}
+
+      {/* Live API 5CT / 5C3 Mechanical Integrity Verification Ribbon */}
+      <EngineeringIntegrityPanel report={integrityReport} />
+
+      {/* 4-Step Live Completion, Survey, Casing & Pump Editor */}
+      {showEditor && (
+        <CompletionLiveEditor
+          model={model}
+          computed={computed}
+          trajectory={trajectory}
+          onChange={setModel}
+          onReset={handleStartNewWell}
+          onSaveAndViewSketch={() => void handleSaveAndViewSketch()}
+          onSurveyApplied={(maxIncDeg) => {
+            if (maxIncDeg >= 1) {
+              setSketchMode('deviated');
+              setSaveToast(`Deviation survey applied (${maxIncDeg.toFixed(1)}°) — Switched to Deviated Trajectory view`);
+            } else {
+              setSaveToast('Vertical survey applied & redrawn');
+            }
+            window.setTimeout(() => setSaveToast(null), 3400);
+          }}
+          onTabChange={onActiveStepChange}
+          requestedTab={internalRequestedStep}
+          saveFeedback={saveToast}
+          selectedElement={selectedElement}
+        />
+      )}
+
+      {/* ACTIVE VIEW: DEVIATED TRAJECTORY CANVAS OR INTERACTIVE CLASSIC A4 VERTICAL PLATE */}
+      <div ref={sketchStageRef} className="scroll-mt-4">
+      {sketchMode === 'deviated' ? (
+        <DeviatedWellboreCanvas
+          computed={computed}
+          trajectory={trajectory}
+          sidetrackTrajectory={sidetrackTrajectory}
+          externalSvgRef={deviatedSvgRef}
+        />
+      ) : (
+        <div className="max-w-[1160px] mx-auto space-y-2">
+          {/* Interactive Parametric CAD Zoom, Pan & Click-to-Edit Control Ribbon */}
+          <div className="print:hidden flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-900 dark:text-white">
+                Interactive Vector Stage
+              </span>
+              <span aria-hidden="true" className="text-slate-400">
+                ·
+              </span>
+              <span>Click any text label on the sketch to edit it directly · Click symbols to jump to row</span>
+              {probeMdFt !== null && (
+                <>
+                  <span aria-hidden="true" className="text-slate-400">
+                    ·
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+                    Cursor Depth: {probeMdFt.toLocaleString()}&apos; MD
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleZoomStep(-0.25)}
+                disabled={zoom <= 0.5}
+                aria-label="Zoom out"
+                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <span className="w-12 text-center font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => handleZoomStep(0.25)}
+                disabled={zoom >= 3}
+                aria-label="Zoom in"
+                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1.5)}
+                aria-label="Inspect 150 percent"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>150%</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetViewport}
+                disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
+                aria-label="Reset zoom and pan"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Fit</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Direct Sketch Label Editor Bar (Appears when user clicks any callout text on the sketch!) */}
+          {editingCallout && (
+            <div className="print:hidden bg-blue-50/95 dark:bg-slate-900 border-2 border-blue-500 rounded-lg px-4 py-3 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-blue-950 dark:text-blue-200">
+                  <PencilLine className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Edit Text Written on Wellbore Sketch</span>
+                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    (Updates SVG, Excel, PDF, Word &amp; Editable HTML)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {editingCallout.category &&
+                    editingCallout.hoverKey &&
+                    editingCallout.hoverKey !== 'td' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectSketchElement(editingCallout.category!, editingCallout.hoverKey!);
+                          setEditingCallout(null);
+                        }}
+                        className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Edit Data Row
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => handleResetCalloutOverride(editingCallout.id)}
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Reset Auto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingCallout(null)}
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-0.5">
+                    Main Label (Line 1)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingCallout.titleDraft}
+                    onChange={(e) =>
+                      setEditingCallout((prev) =>
+                        prev ? { ...prev, titleDraft: e.target.value } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveCalloutOverride();
+                      if (e.key === 'Escape') setEditingCallout(null);
+                    }}
+                    placeholder={editingCallout.defaultTitle}
+                    autoFocus
+                    className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-slate-950 border border-blue-300 dark:border-slate-700 rounded text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-0.5">
+                    Sub-Label / Depth Details (Line 2)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingCallout.subDraft}
+                    onChange={(e) =>
+                      setEditingCallout((prev) =>
+                        prev ? { ...prev, subDraft: e.target.value } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveCalloutOverride();
+                      if (e.key === 'Escape') setEditingCallout(null);
+                    }}
+                    placeholder={editingCallout.defaultSub}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-blue-300 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveCalloutOverride}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Save Text</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div
+            onPointerDown={handleViewportPointerDown}
+            onPointerMove={handleViewportPointerMove}
+            onPointerUp={handleViewportPointerUp}
+            onPointerLeave={() => {
+              handleViewportPointerUp();
+              setProbeMdFt(null);
+            }}
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                handleZoomStep(e.deltaY < 0 ? 0.15 : -0.15);
+              }
+            }}
+            className={`sketch-print-sheet bg-white border border-slate-300 dark:border-slate-700 rounded-lg shadow-xs overflow-hidden ${
+              zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''
+            }`}
+          >
+            <div
+              style={{
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                transformOrigin: 'top center',
+                transition: isPanning ? 'none' : 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+              }}
+            >
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${SVG_W} ${svgH}`}
+                className="w-full h-auto block select-none bg-white"
+                role="img"
+                aria-label={`True-scale Proposed Wellbore Sketch for Well ${computed.header.well}`}
+                onMouseMove={(e) => {
+                  const svg = svgRef.current;
+                  if (!svg) return;
+                  const rect = svg.getBoundingClientRect();
+                  const svgY = ((e.clientY - rect.top) / rect.height) * svgH;
+                  if (svgY >= TOP_Y && svgY <= bottomY) {
+                    const md = Math.round(((svgY - TOP_Y) / plotH) * maxDepthFt);
+                    setProbeMdFt(md);
+                  } else {
+                    setProbeMdFt(null);
+                  }
+                }}
+              >
+            <defs>
+              <pattern
+                id="cad-cement-hatch"
+                width="7"
+                height="7"
+                patternTransform="rotate(45 0 0)"
+                patternUnits="userSpaceOnUse"
+              >
+                <line x1="0" y1="0" x2="0" y2="7" stroke="#64748B" strokeWidth="1.15" strokeOpacity="0.65" />
+              </pattern>
+              <pattern id="cad-plug-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
+                <path
+                  d="M 0 8 L 8 0 M -2 2 L 2 -2 M 6 10 L 10 6 M 0 0 L 8 8"
+                  stroke="#475569"
+                  strokeWidth="1"
+                  strokeOpacity="0.6"
+                />
+              </pattern>
+              <pattern
+                id="cad-perf-cement-hatch"
+                width="7"
+                height="7"
+                patternUnits="userSpaceOnUse"
+              >
+                <rect width="7" height="7" fill="#E2E8F0" />
+                <path
+                  d="M 0 7 L 7 0 M -1 1 L 1 -1 M 6 8 L 8 6 M 0 0 L 7 7"
+                  stroke="#475569"
+                  strokeWidth="1.1"
+                  strokeOpacity="0.72"
+                />
+              </pattern>
+              <pattern id="cad-dolomite" width="16" height="10" patternUnits="userSpaceOnUse">
+                <path
+                  d="M 0 5 H 16 M 0 10 H 16 M 4 0 V 5 M 12 5 V 10"
+                  stroke="#94A3B8"
+                  strokeWidth="0.85"
+                  strokeOpacity="0.65"
+                  fill="none"
+                />
+              </pattern>
+              <linearGradient id="cad-bp-metal" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#64748B" />
+                <stop offset="32%" stopColor="#E2E8F0" />
+                <stop offset="68%" stopColor="#94A3B8" />
+                <stop offset="100%" stopColor="#334155" />
+              </linearGradient>
+              <linearGradient id="cad-whip-metal" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#334155" />
+                <stop offset="50%" stopColor="#94A3B8" />
+                <stop offset="100%" stopColor="#1E293B" />
+              </linearGradient>
+              <linearGradient id="metal-wellhead" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#334155" />
+                <stop offset="45%" stopColor="#94A3B8" />
+                <stop offset="100%" stopColor="#1E293B" />
+              </linearGradient>
+            </defs>
+
+            <rect x="0" y="0" width={SVG_W} height={svgH} fill="#FFFFFF" />
+            <rect
+              x="24"
+              y="24"
+              width={SVG_W - 48}
+              height={svgH - 48}
+              fill="none"
+              stroke="#0F172A"
+              strokeWidth="1.5"
+            />
+
+            {/* TOP CORPORATE TITLE BLOCK */}
+            <rect x="24" y="24" width={SVG_W - 48} height="6" fill="#14532D" />
+            <rect x="25" y="30" width={SVG_W - 50} height="122" fill="#F8FAFC" />
+            <line x1="24" y1="152" x2={SVG_W - 24} y2="152" stroke="#0F172A" strokeWidth="1.5" />
+            <line x1="330" y1="30" x2="330" y2="152" stroke="#CBD5E1" strokeWidth="1" />
+            <line x1="944" y1="30" x2="944" y2="152" stroke="#CBD5E1" strokeWidth="1" />
+
+            <text
+              x="44"
+              y="76"
+              className="font-display"
+              fontSize="26"
+              fontWeight="800"
+              fill="#14532D"
+              letterSpacing="-0.02em"
+            >
+              {computed.header.company.toUpperCase().replace(' COMPANY', '')}
+            </text>
+            <text x="44" y="102" className="font-sans" fontSize="13.5" fontWeight="700" fill="#1E293B">
+              {computed.labels.departmentSubtitle}
+            </text>
+            <text x="44" y="125" className="font-mono" fontSize="11.5" fontWeight="700" fill="#334155">
+              {computed.header.field.toUpperCase()} FIELD · {computed.labels.regionSubtitle}
+            </text>
+
+            <text
+              x="637"
+              y="60"
+              textAnchor="middle"
+              className="font-display"
+              fontSize="22"
+              fontWeight="800"
+              fill="#0F172A"
+            >
+              {computed.header.title.toUpperCase()}
+            </text>
+            <line x1="350" y1="73" x2="924" y2="73" stroke="#94A3B8" strokeWidth="1.2" />
+
+            {[
+              { label: 'FIELD', value: computed.header.field, x: 354 },
+              { label: 'WELL', value: computed.header.well, x: 500 },
+              { label: 'RIG', value: computed.header.rig, x: 678 },
+              { label: 'DATE', value: computed.header.date, x: 806 },
+            ].map((meta) => (
+              <g key={meta.label}>
+                <text x={meta.x} y="90" className="font-mono" fontSize="10.5" fontWeight="700" fill="#334155">
+                  {meta.label}
+                </text>
+                <text x={meta.x} y="111" className="font-mono" fontSize="15.5" fontWeight="800" fill="#0F172A">
+                  {meta.value}
+                </text>
+              </g>
+            ))}
+
+            {/* Surface Coordinates & Max Inclination Strip */}
+            <line x1="350" y1="120" x2="924" y2="120" stroke="#CBD5E1" strokeWidth="1" />
+            <text x="354" y="140" className="font-mono" fontSize="10.2" fontWeight="800" fill="#334155">
+              LAT:
+            </text>
+            <text x="385" y="140" className="font-mono" fontSize="11.2" fontWeight="700" fill="#0F172A">
+              {computed.header.latitude || '—'}
+            </text>
+            <text x="546" y="140" className="font-mono" fontSize="10.2" fontWeight="800" fill="#334155">
+              LONG:
+            </text>
+            <text x="584" y="140" className="font-mono" fontSize="11.2" fontWeight="700" fill="#0F172A">
+              {computed.header.longitude || '—'}
+            </text>
+            <text x="742" y="140" className="font-mono" fontSize="10.2" fontWeight="800" fill="#334155">
+              MAX INC:
+            </text>
+            <text x="802" y="140" className="font-mono" fontSize="11.5" fontWeight="800" fill="#1D4ED8">
+              {trajectory.maxIncDeg.toFixed(1)}° @ {Math.round(trajectory.maxIncMdFt).toLocaleString()}&apos;
+            </text>
+
+            {/* Official El Hamra Oil Crest Logo */}
+            <rect x="962" y="39" width="114" height="104" rx="4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
+            {logoDataUrl ? (
+              <image
+                href={logoDataUrl}
+                x="972"
+                y="44"
+                width="94"
+                height="94"
+                preserveAspectRatio="xMidYMid meet"
+              />
+            ) : (
+              <text
+                x="1019"
+                y="96"
+                textAnchor="middle"
+                className="font-display"
+                fontSize="14"
+                fontWeight="800"
+                fill="#14532D"
+              >
+                EHO
+              </text>
+            )}
+
+            {/* LEFT PANEL: TRUE-SCALE WELLBORE */}
+            <rect x="25" y="153" width="416" height={footerLineY - 153} fill="#FFFFFF" />
+            <line x1="441" y1="152" x2="441" y2={footerLineY} stroke="#94A3B8" strokeWidth="1.2" />
+
+            <rect x="25" y="153" width="416" height="30" fill="#F1F5F9" />
+            <line x1="25" y1="183" x2="441" y2="183" stroke="#94A3B8" strokeWidth="1.2" />
+            <text x="36" y="173" className="font-display" fontSize="12.5" fontWeight="800" fill="#0F172A">
+              {computed.labels.leftPanelTitle}
+            </text>
+
+            {/* Vertical MD Ruler */}
+            <line x1="82" y1={TOP_Y} x2="82" y2={bottomY} stroke="#475569" strokeWidth="1.4" />
+            <text x="78" y={TOP_Y - 12} textAnchor="end" className="font-mono" fontSize="10.5" fontWeight="800" fill="#0F172A">
+              MD (ft)
+            </text>
+
+            {depthTicks.map((d) => {
+              const y = depthToY(d);
+              return (
+                <g key={d}>
+                  <line x1="75" y1={y} x2="82" y2={y} stroke="#334155" strokeWidth="1.3" />
+                  <line x1="82" y1={y} x2="246" y2={y} stroke="#CBD5E1" strokeWidth="0.9" strokeDasharray="2 3" />
+                  <text x="72" y={y + 4} textAnchor="end" className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
+                    {d.toLocaleString()}&apos;
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Open-hole Formation Flanks (Multi-section, diameter-true; drawn behind casings so enclosing holes wrap cleanly!) */}
+            {openHoleGeoms.map((ohg) => {
+              if (ohg.span <= 4) return null;
+              return (
+                <g key={`oh-bg-${ohg.oh.id}`}>
+                  <rect
+                    x="88"
+                    y={ohg.topY}
+                    width="158"
+                    height={ohg.span}
+                    fill="url(#cad-dolomite)"
+                  />
+                  <polygon points={ohg.borePoly} fill="#FFFFFF" />
+                </g>
+              );
+            })}
+
+            {/* Perforation zones render cleanly as outward casing-wall darts without shaded backdrop rectangles */}
+
+            {/* Christmas Tree & Wellhead Assembly (with optional SRP Beam/Polish Rod accent!) */}
+            <g>
+              {hasSrp && (
+                <g>
+                  <line x1={CX} y1="186" x2={CX} y2="198" stroke="#5B21B6" strokeWidth="2.2" />
+                  <line x1={CX - 34} y1="189" x2={CX + 18} y2="185" stroke="#5B21B6" strokeWidth="3" strokeLinecap="round" />
+                  <path d={`M ${CX - 6} 186 Q ${CX + 6} 186 ${CX + 4} 195`} fill="none" stroke="#5B21B6" strokeWidth="1.6" />
+                </g>
+              )}
+              <rect x={CX - 8} y="198" width="16" height="7" rx="1.5" fill="url(#metal-wellhead)" stroke="#0F172A" strokeWidth="0.9" />
+              <rect x={CX - 4.5} y="205" width="9" height="12" fill="url(#metal-wellhead)" stroke="#0F172A" strokeWidth="0.9" />
+              <rect x={CX - 34} y="218" width="68" height="6" fill="url(#metal-wellhead)" stroke="#0F172A" strokeWidth="0.9" />
+              <rect x={CX - 40} y="214" width="6" height="14" rx="1" fill="#334155" stroke="#0F172A" strokeWidth="0.9" />
+              <rect x={CX + 34} y="214" width="6" height="14" rx="1" fill="#334155" stroke="#0F172A" strokeWidth="0.9" />
+              <rect x={CX - 9} y="224" width="18" height="24" fill="url(#metal-wellhead)" stroke="#0F172A" strokeWidth="0.9" />
+              <polygon
+                points={`${CX - 20},248 ${CX + 20},248 ${CX + 28},265 ${CX - 28},265`}
+                fill="url(#metal-wellhead)"
+                stroke="#0F172A"
+                strokeWidth="1"
+              />
+              <rect x={CX - 32} y="265" width="64" height="13" rx="1.5" fill="#475569" stroke="#0F172A" strokeWidth="1" />
+              <rect x={CX - 42} y="278" width="84" height="16" rx="1.5" fill="#64748B" stroke="#0F172A" strokeWidth="1" />
+              <line x1="82" y1={TOP_Y} x2="246" y2={TOP_Y} stroke="#0F172A" strokeWidth="1.5" />
+            </g>
+
+            {/* CONCENTRIC CASING STRINGS & LINERS (with API Liner Hangers at TOL) */}
+            {sortedCasings.map((csg, idx) => {
+              const hw = casingHalfWidths[Math.min(idx, casingHalfWidths.length - 1)];
+              const prevHw = idx > 0 ? casingHalfWidths[idx - 1] : hw + 10;
+              const runInfo = getCasingRunInfo(csg);
+              const shoeY = Math.max(TOP_Y + 18, depthToY(csg.shoeDepthFt));
+              const csgTopY = runInfo.isLiner
+                ? Math.min(shoeY - 14, Math.max(TOP_Y + 8, depthToY(runInfo.topDepthFt)))
+                : TOP_Y;
+              const prevShoeY =
+                idx > 0 ? Math.max(TOP_Y + 18, depthToY(sortedCasings[idx - 1].shoeDepthFt)) : TOP_Y;
+              const cementTopY = runInfo.isLiner ? csgTopY : idx <= 1 ? TOP_Y : prevShoeY;
+              const active = hoveredId === csg.id;
+              const strokeColor = `#${csg.colorHex}`;
+              const lapAnnulusW = Math.max(3.5, Math.min(7, prevHw - hw - 1.2));
+              const openCementW = 7;
+
+              return (
+                <g
+                  key={csg.id}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId(csg.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => handleSelectSketchElement('casing', csg.id)}
+                >
+                  {/* Cement sheath: split neatly between liner lap inside parent casing and below parent shoe */}
+                  {runInfo.isLiner && prevShoeY > csgTopY ? (
+                    <>
+                      <rect
+                        x={CX - hw - lapAnnulusW}
+                        y={csgTopY}
+                        width={lapAnnulusW}
+                        height={Math.max(4, Math.min(shoeY, prevShoeY) - csgTopY)}
+                        fill="url(#cad-cement-hatch)"
+                      />
+                      <rect
+                        x={CX + hw}
+                        y={csgTopY}
+                        width={lapAnnulusW}
+                        height={Math.max(4, Math.min(shoeY, prevShoeY) - csgTopY)}
+                        fill="url(#cad-cement-hatch)"
+                      />
+                      {shoeY > prevShoeY && (
+                        <>
+                          <rect
+                            x={CX - hw - openCementW}
+                            y={prevShoeY}
+                            width={openCementW}
+                            height={Math.max(4, shoeY - prevShoeY)}
+                            fill="url(#cad-cement-hatch)"
+                          />
+                          <rect
+                            x={CX + hw}
+                            y={prevShoeY}
+                            width={openCementW}
+                            height={Math.max(4, shoeY - prevShoeY)}
+                            fill="url(#cad-cement-hatch)"
+                          />
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <rect x={CX - hw - openCementW} y={cementTopY} width={openCementW} height={Math.max(8, shoeY - cementTopY)} fill="url(#cad-cement-hatch)" />
+                      <rect x={CX + hw} y={cementTopY} width={openCementW} height={Math.max(8, shoeY - cementTopY)} fill="url(#cad-cement-hatch)" />
+                    </>
+                  )}
+
+                  {/* Casing / Liner Steel Walls (Liners start at TOL, NOT Surface!) */}
+                  <line x1={CX - hw} y1={csgTopY} x2={CX - hw} y2={shoeY} stroke={strokeColor} strokeWidth={active ? 4.2 : 2.8} />
+                  <line x1={CX + hw} y1={csgTopY} x2={CX + hw} y2={shoeY} stroke={strokeColor} strokeWidth={active ? 4.2 : 2.8} />
+
+                  {/* API Liner Hanger Double-Wedge Slips & Tie-Back Receptacle at TOL */}
+                  {runInfo.isLiner && (
+                    <g>
+                      <polygon
+                        points={`${CX - hw},${csgTopY} ${CX - prevHw + 1},${csgTopY + 5} ${CX - hw},${csgTopY + 12}`}
+                        fill={strokeColor}
+                        stroke="#0F172A"
+                        strokeWidth="0.7"
+                      />
+                      <polygon
+                        points={`${CX + hw},${csgTopY} ${CX + prevHw - 1},${csgTopY + 5} ${CX + hw},${csgTopY + 12}`}
+                        fill={strokeColor}
+                        stroke="#0F172A"
+                        strokeWidth="0.7"
+                      />
+                      <line x1={CX - hw - 3} y1={csgTopY} x2={CX - hw + 2.5} y2={csgTopY} stroke="#0F172A" strokeWidth="1.8" />
+                      <line x1={CX + hw - 2.5} y1={csgTopY} x2={CX + hw + 3} y2={csgTopY} stroke="#0F172A" strokeWidth="1.8" />
+                      <text
+                        x={CX - prevHw - 5}
+                        y={csgTopY + 8}
+                        textAnchor="end"
+                        className="font-mono"
+                        fontSize="7"
+                        fontWeight="800"
+                        fill={strokeColor}
+                      >
+                        TOL
+                      </text>
+                    </g>
+                  )}
+
+                  {/* Solid Casing / Liner Shoe Triangles */}
+                  <polygon points={`${CX - hw},${shoeY - 10} ${CX - hw},${shoeY} ${CX - hw - 9},${shoeY}`} fill={strokeColor} />
+                  <polygon points={`${CX + hw},${shoeY - 10} ${CX + hw},${shoeY} ${CX + hw + 9},${shoeY}`} fill={strokeColor} />
+                </g>
+              );
+            })}
+
+            {/* SIDETRACK (ST) BRANCH DRIVEN BY MINIMUM CURVATURE DEVIATION SURVEY */}
+            {activeSidetrack && (() => {
+              const stLabel = activeSidetrack.label || 'ST-1';
+              const winTopMd = activeSidetrack.topOfWindowMdFt;
+              const winBotMd = Math.max(
+                winTopMd + 10,
+                activeSidetrack.bottomOfWindowMdFt ?? winTopMd + 18
+              );
+              const whipMd = Math.max(winBotMd, activeSidetrack.whipstockDepthFt ?? winBotMd + 6);
+              const stTdMd = Math.max(
+                winBotMd + 50,
+                activeSidetrack.tdMdFt,
+                sidetrackTrajectory?.tdMdFt ?? 0,
+                ...activeSidetrack.casings.map((c) => c.shoeDepthFt)
+              );
+
+              const winTopY = Math.max(TOP_Y + 12, depthToY(winTopMd));
+              const winBotY = Math.max(winTopY + 16, depthToY(winBotMd));
+              const whipY = Math.max(winTopY + 12, depthToY(whipMd));
+              const parentBottomY = Math.max(winBotY + 24, depthToY(computed.header.tdMdFt));
+
+              // Enclosing parent casing half-width at Top of Window
+              const stWinHw = getBoreHwAtDepth(winTopMd);
+              const exitWallX = CX + stWinHw;
+              const availW = Math.max(115, 404 - exitWallX);
+              const availH = Math.max(70, bottomY - 18 - winTopY);
+
+              // Sample exact Minimum Curvature Deviation Survey for Sidetrack
+              const stSamples = sidetrackTrajectory
+                ? sampleTrajectoryRange(sidetrackTrajectory, winTopMd, stTdMd, 96)
+                : [];
+              const tieSample = sidetrackTrajectory
+                ? sampleTrajectoryAtMd(sidetrackTrajectory, winTopMd)
+                : null;
+              const maxAbsDVs =
+                tieSample && stSamples.length >= 2
+                  ? Math.max(...stSamples.map((s) => Math.abs(s.vsFt - tieSample.vsFt)))
+                  : 0;
+              const maxDTvd =
+                tieSample && stSamples.length >= 2
+                  ? Math.max(1, ...stSamples.map((s) => Math.max(0, s.tvdFt - tieSample.tvdFt)))
+                  : Math.max(1, stTdMd - winTopMd);
+
+              // Map true Minimum Curvature (dVs, dTvd) cleanly into the schematic corridor
+              const rawYScale = Math.max(0.02, (Math.max(winBotY + 45, depthToY(stTdMd)) - winTopY) / Math.max(1, stTdMd - winTopMd));
+              const tvdScale = Math.min(rawYScale, availH / maxDTvd);
+              const hasRealCurve = maxAbsDVs >= 5 && stSamples.length >= 2 && tieSample !== null;
+              const xScale = hasRealCurve
+                ? Math.min(availW / maxAbsDVs, Math.max(tvdScale * 2.4, Math.min(180, availW) / maxAbsDVs))
+                : 1;
+
+              // Centerline starts flush at exitWallX + slight throat clearance at winTopY, then follows true survey (dVs, dTvd)
+              interface StScreenPt {
+                mdFt: number;
+                sx: number;
+                sy: number;
+                tx: number;
+                ty: number;
+                nx: number;
+                ny: number;
+                angleDeg: number;
+              }
+
+              const mapStMdToXY = (md: number): { sx: number; sy: number } => {
+                const clampedMd = Math.max(winTopMd, Math.min(stTdMd, md));
+                if (hasRealCurve && sidetrackTrajectory && tieSample) {
+                  const s = sampleTrajectoryAtMd(sidetrackTrajectory, clampedMd);
+                  const dVs = Math.abs(s.vsFt - tieSample.vsFt);
+                  const dTvd = Math.max(0, s.tvdFt - tieSample.tvdFt);
+                  return {
+                    sx: Math.min(416, exitWallX + dVs * xScale),
+                    sy: Math.min(bottomY - 14, winTopY + dTvd * tvdScale),
+                  };
+                }
+                const t = (clampedMd - winTopMd) / Math.max(1, stTdMd - winTopMd);
+                const ease = Math.sin(t * Math.PI * 0.5);
+                return {
+                  sx: exitWallX + Math.min(145, availW * 0.72) * ease,
+                  sy: Math.min(bottomY - 14, winTopY + Math.min(availH * 0.85, (stTdMd - winTopMd) * rawYScale) * t),
+                };
+              };
+
+              const buildStPts = (mdStart: number, mdEnd: number, steps = 80): StScreenPt[] => {
+                const m0 = Math.max(winTopMd, mdStart);
+                const m1 = Math.max(m0 + 1, Math.min(stTdMd, mdEnd));
+                const raw: { mdFt: number; sx: number; sy: number }[] = [];
+                for (let i = 0; i <= steps; i++) {
+                  const md = m0 + ((m1 - m0) * i) / steps;
+                  const xy = mapStMdToXY(md);
+                  raw.push({ mdFt: md, sx: xy.sx, sy: xy.sy });
+                }
+                return raw.map((c, idx) => {
+                  const prev = raw[Math.max(0, idx - 1)];
+                  const next = raw[Math.min(raw.length - 1, idx + 1)];
+                  let dx = next.sx - prev.sx;
+                  let dy = next.sy - prev.sy;
+                  const mag = Math.hypot(dx, dy);
+                  if (mag < 1e-4) {
+                    dx = 0;
+                    dy = 1;
+                  } else {
+                    dx /= mag;
+                    dy /= mag;
+                  }
+                  return {
+                    mdFt: c.mdFt,
+                    sx: c.sx,
+                    sy: c.sy,
+                    tx: dx,
+                    ty: dy,
+                    nx: dy,
+                    ny: -dx,
+                    angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
+                  };
+                });
+              };
+
+              const sampleStPtAtMd = (md: number): StScreenPt => {
+                const d = Math.max(4, (stTdMd - winTopMd) * 0.008);
+                const p0 = mapStMdToXY(Math.max(winTopMd, md - d));
+                const p = mapStMdToXY(md);
+                const p1 = mapStMdToXY(Math.min(stTdMd, md + d));
+                let dx = p1.sx - p0.sx;
+                let dy = p1.sy - p0.sy;
+                const mag = Math.hypot(dx, dy);
+                if (mag < 1e-4) {
+                  dx = 0;
+                  dy = 1;
+                } else {
+                  dx /= mag;
+                  dy /= mag;
+                }
+                return {
+                  mdFt: md,
+                  sx: p.sx,
+                  sy: p.sy,
+                  tx: dx,
+                  ty: dy,
+                  nx: dy,
+                  ny: -dx,
+                  angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
+                };
+              };
+
+              const offsetPath = (pts: StScreenPt[], off: number): string =>
+                pts
+                  .map(
+                    (p, idx) =>
+                      `${idx === 0 ? 'M' : 'L'} ${(p.sx + p.nx * off).toFixed(1)} ${(p.sy + p.ny * off).toFixed(1)}`
+                  )
+                  .join(' ');
+
+              const ribbonPoly = (pts: StScreenPt[], offA: number, offB: number): string => {
+                const a = pts.map((p) => `${(p.sx + p.nx * offA).toFixed(1)},${(p.sy + p.ny * offA).toFixed(1)}`);
+                const b = [...pts]
+                  .reverse()
+                  .map((p) => `${(p.sx + p.nx * offB).toFixed(1)},${(p.sy + p.ny * offB).toFixed(1)}`);
+                return [...a, ...b].join(' ');
+              };
+
+              const stSortedCasings = [...activeSidetrack.casings].sort(
+                (a, b) => a.shoeDepthFt - b.shoeDepthFt
+              );
+              const openHw = 10.5;
+              const getStHwAtMd = (md: number): number => {
+                for (let i = stSortedCasings.length - 1; i >= 0; i--) {
+                  const c = stSortedCasings[i];
+                  const cTop = c.isLiner ? Math.max(winTopMd, c.topDepthFt ?? winTopMd) : winTopMd;
+                  if (md >= cTop - 1 && md <= c.shoeDepthFt + 1) {
+                    return Math.max(8, 13.5 - i * 2.4);
+                  }
+                }
+                return openHw;
+              };
+
+              const stOpenPts = buildStPts(winTopMd, stTdMd, 90);
+              const stTdPt = stOpenPts[stOpenPts.length - 1];
+
+              // Parent abandoned hole double-line break (//) below window
+              const parentPlugsBelow = computed.barriers
+                .filter((b) => !isItemOnSidetrack(b.branch, activeSidetrack) && b.topDepthFt > winBotMd)
+                .sort((a, b) => a.topDepthFt - b.topDepthFt);
+              const firstParentPlugY = parentPlugsBelow[0] ? depthToY(parentPlugsBelow[0].topDepthFt) : null;
+              const breakY =
+                activeSidetrack.abandonParentBelowWindow && parentBottomY > winBotY + 26
+                  ? firstParentPlugY && firstParentPlugY > winBotY + 26
+                    ? (winBotY + firstParentPlugY) * 0.52
+                    : Math.min(parentBottomY - 16, winBotY + Math.min(68, (parentBottomY - winBotY) * 0.35))
+                  : null;
+
+              const stPerfs = computed.perforations.filter((p) =>
+                isItemOnSidetrack(p.branch, activeSidetrack)
+              );
+              const stBarriers = computed.barriers.filter((b) =>
+                isItemOnSidetrack(b.branch, activeSidetrack)
+              );
+
+              return (
+                <g>
+                  {/* Subtle dimmed mask on abandoned parent hole below window */}
+                  {activeSidetrack.abandonParentBelowWindow && parentBottomY > winBotY + 4 && (
+                    <rect
+                      x={CX - stWinHw - 8}
+                      y={winBotY}
+                      width={(stWinHw + 8) * 2}
+                      height={Math.max(4, parentBottomY - winBotY)}
+                      fill="#F1F5F9"
+                      fillOpacity="0.46"
+                    />
+                  )}
+
+                  {/* Clean Milled Casing Window Cutout opening on right wall of parent casing */}
+                  {activeSidetrack.method !== 'open_hole_sidetrack' && (
+                    <rect
+                      x={exitWallX - 2.5}
+                      y={winTopY}
+                      width="11"
+                      height={Math.max(16, winBotY - winTopY + 4)}
+                      fill="#FFFFFF"
+                    />
+                  )}
+
+                  {/* Double-Line Architectural Break (//) on abandoned parent casing below window */}
+                  {breakY !== null && (
+                    <g>
+                      <polygon
+                        points={`${CX - stWinHw - 12},${breakY - 4} ${CX + stWinHw + 12},${breakY - 1.5} ${CX + stWinHw + 12},${breakY + 4} ${CX - stWinHw - 12},${breakY + 1.5}`}
+                        fill="#FFFFFF"
+                      />
+                      <line
+                        x1={CX - stWinHw - 12}
+                        y1={breakY - 4}
+                        x2={CX + stWinHw + 12}
+                        y2={breakY - 1.5}
+                        stroke="#0F172A"
+                        strokeWidth="1.25"
+                      />
+                      <line
+                        x1={CX - stWinHw - 12}
+                        y1={breakY + 1.5}
+                        x2={CX + stWinHw + 12}
+                        y2={breakY + 4}
+                        stroke="#0F172A"
+                        strokeWidth="1.25"
+                      />
+                    </g>
+                  )}
+
+                  {/* Sidetrack Open Hole (Dashed borehole along exact Deviation Survey curve) */}
+                  {stOpenPts.length >= 2 && (
+                    <g>
+                      <polygon points={ribbonPoly(stOpenPts, -openHw, openHw)} fill="#FFFFFF" />
+                      <polygon
+                        points={ribbonPoly(stOpenPts, -openHw, openHw)}
+                        fill="#ECFEFF"
+                        fillOpacity="0.42"
+                      />
+                      <path
+                        d={offsetPath(stOpenPts, -openHw)}
+                        fill="none"
+                        stroke="#0F766E"
+                        strokeWidth="1.5"
+                        strokeDasharray="4,3"
+                      />
+                      <path
+                        d={offsetPath(stOpenPts, openHw)}
+                        fill="none"
+                        stroke="#0F766E"
+                        strokeWidth="1.5"
+                        strokeDasharray="4,3"
+                      />
+                    </g>
+                  )}
+
+                  {/* Sidetrack Casing / Liner Strings (Survey-curved walls + Cement + Tangent-Aligned Shoes) */}
+                  {stSortedCasings.map((csg, idx) => {
+                    const hw = Math.max(8, 13.5 - idx * 2.4);
+                    const cTopMd = csg.isLiner
+                      ? Math.max(winTopMd, csg.topDepthFt ?? winTopMd)
+                      : winTopMd;
+                    const cShoeMd = Math.max(cTopMd + 20, csg.shoeDepthFt);
+                    const cPts = buildStPts(cTopMd, cShoeMd, 84);
+                    if (cPts.length < 2) return null;
+                    const cShoePt = cPts[cPts.length - 1];
+                    const cColor = `#${csg.colorHex}`;
+                    return (
+                      <g key={`vert-st-csg-${csg.id}`}>
+                        {/* Cement Sheath */}
+                        <polygon points={ribbonPoly(cPts, -(hw + 3.6), -hw)} fill="url(#cad-cement-hatch)" />
+                        <polygon points={ribbonPoly(cPts, hw, hw + 3.6)} fill="url(#cad-cement-hatch)" />
+                        {/* Clean White Interior */}
+                        <polygon points={ribbonPoly(cPts, -hw, hw)} fill="#FFFFFF" />
+                        {/* Steel Casing / Liner Walls */}
+                        <path
+                          d={offsetPath(cPts, -hw)}
+                          fill="none"
+                          stroke={cColor}
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d={offsetPath(cPts, hw)}
+                          fill="none"
+                          stroke={cColor}
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                        />
+                        {/* Tangent-Aligned Solid Shoe Triangles */}
+                        <g
+                          transform={`translate(${cShoePt.sx.toFixed(1)}, ${cShoePt.sy.toFixed(
+                            1
+                          )}) rotate(${cShoePt.angleDeg.toFixed(1)})`}
+                        >
+                          <polygon points={`${-hw},-9 ${-hw},0 ${-hw - 7},0`} fill={cColor} />
+                          <polygon points={`${hw},-9 ${hw},0 ${hw + 7},0`} fill={cColor} />
+                        </g>
+                        {/* Compact ST Casing Shoe Label */}
+                        <text
+                          x={Math.min(444, cShoePt.sx + cShoePt.nx * (hw + 12) + 4)}
+                          y={cShoePt.sy + cShoePt.ny * (hw + 12) + 3}
+                          className="font-mono"
+                          fontSize="7.6"
+                          fontWeight="800"
+                          fill={cColor}
+                        >
+                          {csg.size} {csg.isLiner ? 'Lnr' : 'Csg'} @ {Math.round(cShoeMd).toLocaleString()}&apos;
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Sidetrack Curved Perforations (Perpendicular Cones on Both Curved Walls + Zone Badge) */}
+                  {stPerfs.map((perf) => {
+                    const pal = getPerfStatusPalette(perf.status);
+                    const shotCount = Math.max(3, Math.min(8, Math.round(Math.max(15, perf.intervalFt) / 10)));
+                    const mds = Array.from({ length: shotCount }, (_, k) =>
+                      perf.fromFt + ((perf.toFt - perf.fromFt) * (k + 0.5)) / shotCount
+                    );
+                    const midMd = (perf.fromFt + perf.toFt) / 2;
+                    const midPt = sampleStPtAtMd(midMd);
+                    const midHw = getStHwAtMd(midMd);
+                    const active = hoveredId === perf.id || selectedElement?.id === perf.id;
+                    return (
+                      <g
+                        key={`vert-st-perf-${perf.id}`}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setHoveredId(perf.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                        onClick={() => handleSelectSketchElement('perf', perf.id)}
+                      >
+                        {mds.map((m, sIdx) => {
+                          const pt = sampleStPtAtMd(m);
+                          const pfHw = getStHwAtMd(m);
+                          const jetLen = Math.max(10, Math.min(15, pfHw * 1.1));
+                          return (
+                            <g
+                              key={`${perf.id}-vst-${sIdx}`}
+                              transform={`translate(${pt.sx.toFixed(1)}, ${pt.sy.toFixed(
+                                1
+                              )}) rotate(${pt.angleDeg.toFixed(1)})`}
+                            >
+                              <polygon
+                                points={`${-pfHw},-3.2 ${-pfHw - jetLen},0 ${-pfHw},3.2`}
+                                fill={
+                                  pal.isCemented
+                                    ? 'url(#cad-perf-cement-hatch)'
+                                    : pal.isProposed
+                                    ? '#FEF3C7'
+                                    : `#${pal.primaryHex}`
+                                }
+                                stroke={`#${pal.darkTextHex}`}
+                                strokeWidth={active ? 1.2 : 0.8}
+                                strokeDasharray={pal.isProposed ? '2 1' : undefined}
+                              />
+                              <polygon
+                                points={`${pfHw},-3.2 ${pfHw + jetLen},0 ${pfHw},3.2`}
+                                fill={
+                                  pal.isCemented
+                                    ? 'url(#cad-perf-cement-hatch)'
+                                    : pal.isProposed
+                                    ? '#FEF3C7'
+                                    : `#${pal.primaryHex}`
+                                }
+                                stroke={`#${pal.darkTextHex}`}
+                                strokeWidth={active ? 1.2 : 0.8}
+                                strokeDasharray={pal.isProposed ? '2 1' : undefined}
+                              />
+                            </g>
+                          );
+                        })}
+                        <text
+                          x={(midPt.sx + midPt.nx * (midHw + 19)).toFixed(1)}
+                          y={(midPt.sy + midPt.ny * (midHw + 19) + 3.5).toFixed(1)}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize="10.5"
+                          fontWeight="800"
+                          fill={`#${pal.darkTextHex}`}
+                        >
+                          {perf.code}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Sidetrack Tangent-Aligned Barriers / Plugs (Metallic Cylinder BP & Curved Cement Plug) */}
+                  {stBarriers.map((bar) => {
+                    const barHw = getStHwAtMd(bar.topDepthFt);
+                    const plugHw = Math.max(6.5, barHw - 1.1);
+                    const isSel = hoveredId === bar.id || selectedElement?.id === bar.id;
+                    if (bar.kind === 'cement_plug') {
+                      const bPts = buildStPts(
+                        bar.topDepthFt,
+                        Math.max(bar.topDepthFt + 25, bar.bottomDepthFt),
+                        32
+                      );
+                      if (bPts.length < 2) return null;
+                      return (
+                        <polygon
+                          key={`vert-st-bar-${bar.id}`}
+                          className="cursor-pointer"
+                          onMouseEnter={() => setHoveredId(bar.id)}
+                          onMouseLeave={() => setHoveredId(null)}
+                          onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                          points={ribbonPoly(bPts, -plugHw, plugHw)}
+                          fill="url(#cad-plug-hatch)"
+                          stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                          strokeWidth={isSel ? 1.8 : 1.15}
+                        />
+                      );
+                    }
+                    const bpPt = sampleStPtAtMd(bar.topDepthFt);
+                    const capFt = bar.cementCapFt ?? 0;
+                    return (
+                      <g
+                        key={`vert-st-bar-${bar.id}`}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setHoveredId(bar.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                        onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                      >
+                        {bar.kind === 'bridge_plug' && capFt > 0 && (() => {
+                          const capPts = buildStPts(
+                            Math.max(winTopMd, bar.topDepthFt - Math.max(capFt, 40)),
+                            bar.topDepthFt,
+                            18
+                          );
+                          if (capPts.length < 2) return null;
+                          return (
+                            <polygon
+                              points={ribbonPoly(capPts, -plugHw, plugHw)}
+                              fill="url(#cad-plug-hatch)"
+                              stroke="#475569"
+                              strokeWidth="0.9"
+                            />
+                          );
+                        })()}
+                        <g
+                          transform={`translate(${bpPt.sx.toFixed(1)}, ${bpPt.sy.toFixed(
+                            1
+                          )}) rotate(${bpPt.angleDeg.toFixed(1)})`}
+                        >
+                          {bar.kind === 'bridge_plug' ? (
+                            <>
+                              <rect
+                                x={-plugHw}
+                                y="-8.5"
+                                width={plugHw * 2}
+                                height="17"
+                                rx="1.4"
+                                fill="url(#cad-bp-metal)"
+                                stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                                strokeWidth={isSel ? 1.8 : 1.2}
+                              />
+                              <rect
+                                x={-plugHw - 0.5}
+                                y="-8.5"
+                                width={plugHw * 2 + 1}
+                                height="4.8"
+                                rx="0.8"
+                                fill="#0F172A"
+                              />
+                            </>
+                          ) : (
+                            <rect
+                              x={-plugHw}
+                              y="-5"
+                              width={plugHw * 2}
+                              height="10"
+                              rx="1"
+                              fill="#475569"
+                              stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                              strokeWidth={isSel ? 1.6 : 1.0}
+                            />
+                          )}
+                        </g>
+                        <text
+                          x={Math.min(444, bpPt.sx + bpPt.nx * (barHw + 10) + 2)}
+                          y={bpPt.sy + bpPt.ny * (barHw + 10) - 4}
+                          className="font-mono"
+                          fontSize="7.8"
+                          fontWeight="800"
+                          fill="#0F172A"
+                        >
+                          {bar.label.slice(0, 18)}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Sleek Metallic Whipstock Deflector Ramp inside Parent Casing */}
+                  {activeSidetrack.method === 'whipstock_window' && (
+                    <polygon
+                      points={`${CX - stWinHw + 2},${whipY + 8} ${CX + stWinHw - 2},${whipY + 8} ${CX - stWinHw + 2},${Math.max(TOP_Y + 4, winTopY - 2)}`}
+                      fill="url(#cad-whip-metal)"
+                      stroke="#0F172A"
+                      strokeWidth="1.0"
+                    />
+                  )}
+                  {activeSidetrack.method === 'section_mill' && (
+                    <rect
+                      x={CX - stWinHw + 1}
+                      y={whipY}
+                      width={(stWinHw - 1) * 2}
+                      height="16"
+                      fill="url(#cad-cement-hatch)"
+                      stroke="#64748B"
+                      strokeWidth="0.8"
+                    />
+                  )}
+
+                  {/* Crisp T.O.W Label right outside Milled Window Cutout */}
+                  <text
+                    x={Math.min(365, exitWallX + 18)}
+                    y={Math.max(TOP_Y + 12, winTopY - 4)}
+                    className="font-mono"
+                    fontSize="8.6"
+                    fontWeight="800"
+                    fill="#0F172A"
+                  >
+                    T.O.W @{Math.round(winTopMd).toLocaleString()}&apos;
+                  </text>
+
+                  {/* ST TD Bar & Label (Rotated to final survey angle) */}
+                  {stTdPt && (
+                    <g>
+                      <g
+                        transform={`translate(${stTdPt.sx.toFixed(1)}, ${stTdPt.sy.toFixed(
+                          1
+                        )}) rotate(${stTdPt.angleDeg.toFixed(1)})`}
+                      >
+                        <line x1={-14} y1="0" x2={14} y2="0" stroke="#0F172A" strokeWidth="2.4" />
+                      </g>
+                      <text
+                        x={Math.min(436, stTdPt.sx + 6)}
+                        y={Math.min(bottomY - 2, stTdPt.sy + 14)}
+                        textAnchor="middle"
+                        className="font-mono"
+                        fontSize="7.6"
+                        fontWeight="800"
+                        fill="#0F766E"
+                      >
+                        {stLabel} TD {Math.round(stTdMd).toLocaleString()}&apos;
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })()}
+
+            {/* ============================================================== */}
+            {/* PASS 1 (BACKGROUND): CABLES, RODS & PROPORTIONAL PIPE BODIES   */}
+            {/* Drawn BEFORE all tools so PSN, Crossovers, Nipples, SSD, SSSV, */}
+            {/* Packers & Pumps ALWAYS sit crisply in the FOREGROUND!          */}
+            {/* ============================================================== */}
+            {/* SSSV HYDRAULIC CONTROL LINE (Contours cleanly along tubing OD) */}
+            {sssvRow && (() => {
+              const sssvL = stringLayout.get(sssvRow.id);
+              const endY = sssvL ? sssvL.visMidY : depthToY(sssvRow.topDepthFt);
+              const pts: string[] = [];
+              let lastX = CX - 11.5;
+              for (const row of computed.tubing) {
+                if (row.kind === 'datum' || row.kind === 'hanger') continue;
+                const l = stringLayout.get(row.id);
+                if (!l) continue;
+                if (l.visTopY >= endY) break;
+                const rowBoreHw = l.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+                const cxLine = CX - Math.min(rowBoreHw - 3, l.pipeHw + 3.5);
+                if (pts.length === 0) pts.push(`${cxLine.toFixed(1)},${TOP_Y}`);
+                else if (Math.abs(cxLine - lastX) > 0.2) pts.push(`${cxLine.toFixed(1)},${l.visTopY.toFixed(1)}`);
+                pts.push(`${cxLine.toFixed(1)},${Math.min(endY, l.visBotY).toFixed(1)}`);
+                lastX = cxLine;
+                if (row.id === sssvRow.id) break;
+              }
+              if (pts.length < 2) pts.push(`${lastX.toFixed(1)},${TOP_Y}`, `${lastX.toFixed(1)},${endY.toFixed(1)}`);
+              return (
+                <polyline
+                  points={pts.join(' ')}
+                  fill="none"
+                  stroke="#DC2626"
+                  strokeWidth="1.4"
+                  strokeDasharray="4 2"
+                />
+              );
+            })()}
+
+            {/* ESP ARMORED POWER CABLE (Contours smoothly along tapered 3-1/2" -> 2-7/8" strings!) */}
+            {computed.espRow && (() => {
+              const espL = stringLayout.get(computed.espRow.id);
+              const espTopY = espL ? espL.visTopY : depthToY(computed.espRow.topDepthFt);
+              const espH = espL ? espL.visH : Math.max(54, depthToY(computed.espRow.bottomDepthFt) - espTopY);
+              const targetY = espTopY + espH * 0.42;
+              const pts: string[] = [];
+              let lastX = CX + 11.5;
+              for (const row of computed.tubing) {
+                if (row.kind === 'datum' || row.kind === 'hanger') continue;
+                const l = stringLayout.get(row.id);
+                if (!l) continue;
+                const rowBoreHw = l.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+                if (row.id === computed.espRow.id) {
+                  const espCableX = CX + Math.min(rowBoreHw - 2.5, Math.max(l.toolHw + 1.5, lastX - CX));
+                  pts.push(`${espCableX.toFixed(1)},${espTopY.toFixed(1)}`);
+                  pts.push(`${espCableX.toFixed(1)},${targetY.toFixed(1)}`);
+                  break;
+                }
+                const cxLine = CX + Math.min(rowBoreHw - 2.5, l.pipeHw + 3.5);
+                if (pts.length === 0) {
+                  pts.push(`${cxLine.toFixed(1)},${TOP_Y}`);
+                } else if (Math.abs(cxLine - lastX) > 0.2) {
+                  pts.push(`${lastX.toFixed(1)},${l.visTopY.toFixed(1)}`);
+                  pts.push(`${cxLine.toFixed(1)},${l.visTopY.toFixed(1)}`);
+                }
+                pts.push(`${cxLine.toFixed(1)},${l.visBotY.toFixed(1)}`);
+                lastX = cxLine;
+              }
+              if (pts.length < 2) pts.push(`${lastX.toFixed(1)},${TOP_Y}`, `${lastX.toFixed(1)},${targetY.toFixed(1)}`);
+              return (
+                <polyline
+                  points={pts.join(' ')}
+                  fill="none"
+                  stroke="#C2410C"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                />
+              );
+            })()}
+
+            {/* (Sucker Rod / PCP Drive Rod Strings render right after Pass 1 pipe bodies & BEHIND Pass 2 tools!) */}
+
+            {/* PIPE BODIES: PROPORTIONAL OD TUBING, VISIBLE PUP JOINTS, FLOW COUPLINGS, BLAST JOINTS, EXPANSION JOINTS, PERF SUBS & MUD ANCHORS */}
+            {computed.tubing.map((row) => {
+              if (
+                row.kind !== 'tubing' &&
+                row.kind !== 'pup_joint' &&
+                row.kind !== 'flow_coupling' &&
+                row.kind !== 'blast_joint' &&
+                row.kind !== 'expansion_joint' &&
+                row.kind !== 'perf_sub' &&
+                row.kind !== 'mud_anchor'
+              ) {
+                return null;
+              }
+              const l = stringLayout.get(row.id);
+              const y1 = l ? l.visTopY : depthToY(row.topDepthFt);
+              const h = l ? l.visH : Math.max(12, depthToY(row.bottomDepthFt) - y1);
+              const cy = y1 + h / 2;
+              const pHw = l ? l.pipeHw : 7.5;
+              const tHw = l ? l.toolHw : 9.5;
+              const active = hoveredId === row.id;
+              const isSel = active || selectedElement?.id === row.id;
+              const color = `#${row.colorHex}`;
+
+              if (row.kind === 'tubing') {
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - pHw}
+                      y={y1}
+                      width={pHw * 2}
+                      height={h}
+                      fill={isSel ? '#BAE6FD' : '#E0F2FE'}
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : color}
+                      strokeWidth={isSel ? 2.3 : 1.35}
+                    />
+                    {/* Crisp collar ticks on short tubing spacers so small pipe runs clearly read on scale */}
+                    {l?.isShortPipe && (
+                      <>
+                        <line x1={CX - pHw - 1.2} y1={y1 + 1.5} x2={CX + pHw + 1.2} y2={y1 + 1.5} stroke={color} strokeWidth="1.5" />
+                        <line x1={CX - pHw - 1.2} y1={y1 + h - 1.5} x2={CX + pHw + 1.2} y2={y1 + h - 1.5} stroke={color} strokeWidth="1.5" />
+                      </>
+                    )}
+                  </g>
+                );
+              }
+
+              if (row.kind === 'pup_joint') {
+                const localHw = l?.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+                const collarHw = Math.min(localHw - 2, pHw + 1.4);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - pHw}
+                      y={y1}
+                      width={pHw * 2}
+                      height={h}
+                      fill={isSel ? '#BAE6FD' : '#DBEAFE'}
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0369A1'}
+                      strokeWidth={isSel ? 2 : 1.35}
+                    />
+                    {/* Upset EUE coupling rings top & bottom */}
+                    <rect x={CX - collarHw} y={y1} width={collarHw * 2} height="2.6" fill="#0369A1" />
+                    <rect x={CX - collarHw} y={y1 + h - 2.6} width={collarHw * 2} height="2.6" fill="#0369A1" />
+                    <text
+                      x={CX - collarHw - 4}
+                      y={cy + 2.4}
+                      textAnchor="end"
+                      className="font-mono"
+                      fontSize="6.4"
+                      fontWeight="800"
+                      fill="#0369A1"
+                    >
+                      PUP
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'flow_coupling') {
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - tHw}
+                      y={y1}
+                      width={tHw * 2}
+                      height={h}
+                      rx="1"
+                      fill="#1E40AF"
+                      fillOpacity="0.9"
+                      stroke={selectedElement?.id === row.id ? '#2563EB' : '#0F172A'}
+                      strokeWidth={isSel ? 2 : 1.2}
+                    />
+                    <text x={CX - tHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#1E40AF">
+                      FC
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'expansion_joint') {
+                const localHw = l?.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+                const outerHw = Math.min(localHw - 2, Math.max(tHw, pHw + 2.5));
+                const innerHw = Math.max(4, pHw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - outerHw} y={y1} width={outerHw * 2} height={h * 0.58} fill="#E0E7FF" stroke="#4338CA" strokeWidth="1.3" />
+                    <rect x={CX - innerHw} y={y1 + h * 0.45} width={innerHw * 2} height={h * 0.55} fill="#C7D2FE" stroke="#312E81" strokeWidth="1.2" />
+                    <text x={CX - outerHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#4338CA">
+                      EXP
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'blast_joint') {
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - tHw}
+                      y={y1}
+                      width={tHw * 2}
+                      height={h}
+                      fill="#334155"
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0F172A'}
+                      strokeWidth={selectedElement?.id === row.id ? 2 : 1.2}
+                    />
+                    <text x={CX - tHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#334155">
+                      BJ
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'mud_anchor') {
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - pHw} y={y1} width={pHw * 2} height={h} fill="#FEF3C7" stroke="#78350F" strokeWidth="1.3" />
+                    <line x1={CX - pHw} y1={y1 + h} x2={CX + pHw} y2={y1 + h} stroke="#78350F" strokeWidth="2.4" />
+                    <text x={CX - pHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#78350F">
+                      MA
+                    </text>
+                  </g>
+                );
+              }
+
+              // Perforated sub
+              return (
+                <g
+                  key={row.id}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId(row.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => handleSelectSketchElement('tubing', row.id)}
+                >
+                  <rect x={CX - pHw} y={y1} width={pHw * 2} height={h} fill="#E0F2FE" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0369A1'} strokeWidth={selectedElement?.id === row.id ? 2 : 1.2} />
+                  {[0.25, 0.5, 0.75].map((f) => (
+                    <circle key={f} cx={CX} cy={y1 + h * f} r="1.8" fill="#0369A1" />
+                  ))}
+                  <text x={CX - pHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#0369A1">
+                    PERF
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* ============================================================== */}
+            {/* PASS 1.5 (INSIDE TUBING BORE, BEHIND ALL DOWNHOLE TOOLS!):     */}
+            {/* Sucker Rod & PCP Drive Rod Strings — visible inside pipe bore  */}
+            {/* while passing BEHIND hangers, SSSVs, SSDs, Packers & PSNs!     */}
+            {/* ============================================================== */}
+            {computed.srpRow && (() => {
+              const srpRows = computed.tubing.filter((t) => t.kind === 'srp');
+              const deepestSrp = srpRows[srpRows.length - 1] ?? computed.srpRow;
+              const srpL = stringLayout.get(deepestSrp.id);
+              const endY = srpL ? srpL.visTopY + 6 : depthToY(deepestSrp.topDepthFt) + 6;
+              return (
+                <g>
+                  <line x1={CX} y1={TOP_Y - 12} x2={CX} y2={endY} stroke="#4C1D95" strokeWidth="2.4" />
+                  <line x1={CX - 0.4} y1={TOP_Y - 12} x2={CX - 0.4} y2={endY} stroke="#C4B5FD" strokeWidth="0.7" opacity="0.7" />
+                </g>
+              );
+            })()}
+            {computed.pcpRow && (() => {
+              const pcpL = stringLayout.get(computed.pcpRow.id);
+              const endY = pcpL ? pcpL.visTopY : depthToY(computed.pcpRow.topDepthFt);
+              return (
+                <line
+                  x1={CX}
+                  y1={TOP_Y - 10}
+                  x2={CX}
+                  y2={endY}
+                  stroke="#0F766E"
+                  strokeWidth="2.4"
+                />
+              );
+            })()}
+            {computed.pumpSpecsSrp && !computed.srpRow && (() => {
+              const psnSrp = computed.pumpSpecsSrp;
+              const psnL = stringLayout.get(psnSrp.targetPsn.id);
+              if (!psnL) return null;
+              const rawScaledH = Math.abs(
+                depthToY(psnSrp.targetPsn.bottomDepthFt + psnSrp.pumpLengthFt) -
+                  depthToY(psnSrp.targetPsn.bottomDepthFt)
+              );
+              const scaledPumpH = Math.max(15, Math.min(28, rawScaledH * 2.2 + 12));
+              const isTopHd = psnSrp.seatMode === 'top_hold_down';
+              const rodStartY = TOP_Y - 12;
+              const rodEndY = isTopHd
+                ? psnL.visBotY + 2
+                : Math.max(TOP_Y + 18, psnL.visTopY - scaledPumpH + 2);
+
+              // Subtle API 11B sucker rod couplings along the interior tubing bore
+              const couplingYs: number[] = [];
+              for (let y = TOP_Y + 34; y < rodEndY - 16; y += 46) {
+                couplingYs.push(y);
+              }
+              return (
+                <g>
+                  <line x1={CX} y1={rodStartY} x2={CX} y2={rodEndY} stroke="#4C1D95" strokeWidth="2.2" />
+                  <line x1={CX - 0.4} y1={rodStartY} x2={CX - 0.4} y2={rodEndY} stroke="#DDD6FE" strokeWidth="0.7" opacity="0.75" />
+                  {couplingYs.map((cyTick, tIdx) => (
+                    <rect
+                      key={`rc-${tIdx}`}
+                      x={CX - 1.9}
+                      y={cyTick - 1.2}
+                      width="3.8"
+                      height="2.4"
+                      rx="0.5"
+                      fill="#5B21B6"
+                      stroke="#1E1B4B"
+                      strokeWidth="0.45"
+                    />
+                  ))}
+                </g>
+              );
+            })()}
+
+            {/* ============================================================== */}
+            {/* PASS 2 (FOREGROUND): ALL DOWNHOLE TOOLS, NIPPLES & PUMPS       */}
+            {/* Proportional OD widths + guaranteed non-overlapping placement! */}
+            {/* ============================================================== */}
+            {computed.tubing.map((row) => {
+              if (
+                row.kind === 'datum' ||
+                row.kind === 'tubing' ||
+                row.kind === 'pup_joint' ||
+                row.kind === 'flow_coupling' ||
+                row.kind === 'expansion_joint' ||
+                row.kind === 'blast_joint' ||
+                row.kind === 'perf_sub' ||
+                row.kind === 'mud_anchor'
+              ) {
+                return null;
+              }
+              const l = stringLayout.get(row.id);
+              const y1 = l ? l.visTopY : depthToY(row.topDepthFt);
+              const h = l ? l.visH : Math.max(16, depthToY(row.bottomDepthFt) - y1);
+              const cy = l ? l.visMidY : y1 + h / 2;
+              const localHw = l?.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+              const hw = l ? l.toolHw : Math.min(localHw - 2, 11);
+              const upHw = l ? l.upperPipeHw : 7.5;
+              const dnHw = l ? l.lowerPipeHw : 7.5;
+              const active = hoveredId === row.id;
+              const isSel = active || selectedElement?.id === row.id;
+              const color = `#${row.colorHex}`;
+
+              if (row.kind === 'hanger') {
+                const hType = row.hangerType ?? (computed.espRow ? 'esp_feedthrough' : 'mandrel');
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    {hType === 'slip' ? (
+                      <>
+                        <polygon
+                          points={`${CX - 18},${TOP_Y - 13} ${CX + 18},${TOP_Y - 13} ${CX + 13},${TOP_Y + 2} ${CX - 13},${TOP_Y + 2}`}
+                          fill={isSel ? '#FDE047' : '#CBD5E1'}
+                          stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                          strokeWidth={isSel ? 2 : 1.2}
+                        />
+                        <line x1={CX - 13} y1={TOP_Y - 10} x2={CX - 9} y2={TOP_Y - 1} stroke="#334155" strokeWidth="1.2" strokeDasharray="2 1.5" />
+                        <line x1={CX + 13} y1={TOP_Y - 10} x2={CX + 9} y2={TOP_Y - 1} stroke="#334155" strokeWidth="1.2" strokeDasharray="2 1.5" />
+                      </>
+                    ) : hType === 'dual' ? (
+                      <>
+                        <rect
+                          x={CX - 19}
+                          y={TOP_Y - 13}
+                          width="38"
+                          height="15"
+                          rx="1.5"
+                          fill={isSel ? '#FDE047' : '#CBD5E1'}
+                          stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                          strokeWidth={isSel ? 2 : 1.2}
+                        />
+                        <rect x={CX - 11} y={TOP_Y - 13} width="7" height="15" fill="#E0F2FE" stroke="#0F172A" strokeWidth="0.9" />
+                        <rect x={CX + 4} y={TOP_Y - 13} width="7" height="15" fill="#E0F2FE" stroke="#0F172A" strokeWidth="0.9" />
+                      </>
+                    ) : hType === 'esp_feedthrough' ? (
+                      <>
+                        <rect
+                          x={CX - 17}
+                          y={TOP_Y - 13}
+                          width="34"
+                          height="15"
+                          rx="1.5"
+                          fill={isSel ? '#FDE047' : '#CBD5E1'}
+                          stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                          strokeWidth={isSel ? 2 : 1.2}
+                        />
+                        <rect x={CX - 7} y={TOP_Y - 13} width="14" height="15" fill="#E0F2FE" stroke="#0F172A" strokeWidth="0.9" />
+                        <rect x={CX + 9} y={TOP_Y - 15} width="5.5" height="18" rx="1" fill="#EA580C" stroke="#7C2D12" strokeWidth="0.8" />
+                      </>
+                    ) : (
+                      <>
+                        <polygon
+                          points={`${CX - 17},${TOP_Y - 13} ${CX + 17},${TOP_Y - 13} ${CX + 15},${TOP_Y + 2} ${CX - 15},${TOP_Y + 2}`}
+                          fill={isSel ? '#FDE047' : '#CBD5E1'}
+                          stroke={isSel ? '#1D4ED8' : color}
+                          strokeWidth={isSel ? 2 : 1.2}
+                        />
+                        <line x1={CX - 16} y1={TOP_Y - 7} x2={CX + 16} y2={TOP_Y - 7} stroke="#475569" strokeWidth="1" />
+                      </>
+                    )}
+                    <text
+                      x={CX - 22}
+                      y={TOP_Y - 3}
+                      textAnchor="end"
+                      className="font-mono"
+                      fontSize="6.6"
+                      fontWeight="700"
+                      fill="#334155"
+                    >
+                      {hType === 'esp_feedthrough'
+                        ? 'ESP-TH'
+                        : hType === 'slip'
+                        ? 'SLIP'
+                        : hType === 'dual'
+                        ? 'DUAL'
+                        : 'MND'}
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'sssv') {
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - hw - 1} y={y1 - 1} width={hw * 2 + 2} height={h + 2} rx="3" fill="#FFFFFF" fillOpacity="0.92" />
+                    <rect
+                      x={CX - hw}
+                      y={y1}
+                      width={hw * 2}
+                      height={h}
+                      rx="2.5"
+                      fill="#FEE2E2"
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#DC2626'}
+                      strokeWidth={isSel ? 2.2 : 1.5}
+                    />
+                    <line x1={CX - hw * 0.58} y1={cy + h * 0.28} x2={CX + hw * 0.58} y2={cy - h * 0.28} stroke="#DC2626" strokeWidth="1.8" />
+                    <circle cx={CX - hw * 0.5} cy={cy + h * 0.22} r="2" fill="#DC2626" />
+                    <text x={CX - hw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#DC2626">
+                      SSSV
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'ssd') {
+                const isOpen = row.valveState === 'open';
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - hw - 1} y={y1 - 1} width={hw * 2 + 2} height={h + 2} rx="2.5" fill="#FFFFFF" fillOpacity="0.92" />
+                    <rect
+                      x={CX - hw}
+                      y={y1}
+                      width={hw * 2}
+                      height={h}
+                      rx="2"
+                      fill={isOpen ? '#FFEDD5' : '#FED7AA'}
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#EA580C'}
+                      strokeWidth={isSel ? 2.2 : 1.5}
+                    />
+                    {isOpen ? (
+                      <>
+                        <rect x={CX - hw - 1} y={cy - 4} width="3.8" height="8" fill="#FFFFFF" stroke="#EA580C" strokeWidth="0.9" />
+                        <rect x={CX + hw - 2.8} y={cy - 4} width="3.8" height="8" fill="#FFFFFF" stroke="#EA580C" strokeWidth="0.9" />
+                      </>
+                    ) : (
+                      <line x1={CX - hw * 0.6} y1={cy - h * 0.28} x2={CX + hw * 0.6} y2={cy + h * 0.28} stroke="#9A3412" strokeWidth="1.6" />
+                    )}
+                    <text x={CX - hw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#EA580C">
+                      SSD
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'glv') {
+                const bodyL = CX - Math.max(7, upHw + 1.5);
+                const bodyW = Math.max(18, upHw + hw + 5);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={bodyL}
+                      y={y1}
+                      width={bodyW}
+                      height={h}
+                      rx="2"
+                      fill="#CFFAFE"
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0891B2'}
+                      strokeWidth={isSel ? 2 : 1.4}
+                    />
+                    <rect x={bodyL + bodyW - 8} y={cy - 5.5} width="6" height="11" rx="1" fill="#0891B2" />
+                    <path d={`M ${CX + localHw - 2} ${cy} L ${bodyL + bodyW + 1} ${cy} M ${bodyL + bodyW + 4.5} ${cy - 3.5} L ${bodyL + bodyW + 1} ${cy} L ${bodyL + bodyW + 4.5} ${cy + 3.5}`} fill="none" stroke="#0891B2" strokeWidth="1.5" />
+                    <text x={bodyL - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#0891B2">
+                      GLV
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'packer') {
+                const pProfile = row.packerProfile ?? 'hydraulic_retrievable';
+                const pStroke = isSel ? '#1D4ED8' : '#0F172A';
+                const pFill =
+                  pProfile === 'permanent_seal_bore'
+                    ? '#0F172A'
+                    : pProfile === 'esp_bypass'
+                    ? '#1E3A8A'
+                    : pProfile === 'hydrostatic'
+                    ? '#0F766E'
+                    : pProfile === 'mechanical_tension'
+                    ? '#4338CA'
+                    : '#1E293B';
+                const pTag =
+                  pProfile === 'permanent_seal_bore'
+                    ? 'PERM V0'
+                    : pProfile === 'esp_bypass'
+                    ? 'ESP-PKR'
+                    : pProfile === 'hydrostatic'
+                    ? 'HST'
+                    : pProfile === 'mechanical_tension'
+                    ? 'MECH'
+                    : 'HYD';
+                const boreHw = Math.min(localHw - 5, Math.max(4.5, upHw));
+                const sideW = Math.max(3.5, localHw - boreHw - 1);
+
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - localHw + 1} y={y1} width={sideW} height={h} fill={pFill} stroke={pStroke} strokeWidth={isSel ? 1.8 : 1} />
+                    <rect x={CX + boreHw} y={y1} width={sideW} height={h} fill={pFill} stroke={pStroke} strokeWidth={isSel ? 1.8 : 1} />
+                    {pProfile === 'permanent_seal_bore' ? (
+                      <>
+                        <rect x={CX - localHw + 1} y={y1 - 3} width={sideW} height="3" fill="#475569" stroke="#0F172A" strokeWidth="0.7" />
+                        <rect x={CX + boreHw} y={y1 - 3} width={sideW} height="3" fill="#475569" stroke="#0F172A" strokeWidth="0.7" />
+                        <rect x={CX - localHw + 1} y={y1 + h} width={sideW} height="3" fill="#475569" stroke="#0F172A" strokeWidth="0.7" />
+                        <rect x={CX + boreHw} y={y1 + h} width={sideW} height="3" fill="#475569" stroke="#0F172A" strokeWidth="0.7" />
+                        <line x1={CX - localHw + 2} y1={y1 + 1} x2={CX - boreHw - 0.5} y2={y1 + h - 1} stroke="#F8FAFC" strokeWidth="1.2" />
+                        <line x1={CX - boreHw - 0.5} y1={y1 + 1} x2={CX - localHw + 2} y2={y1 + h - 1} stroke="#F8FAFC" strokeWidth="1.2" />
+                        <line x1={CX + boreHw + 0.5} y1={y1 + 1} x2={CX + localHw - 2} y2={y1 + h - 1} stroke="#F8FAFC" strokeWidth="1.2" />
+                        <line x1={CX + localHw - 2} y1={y1 + 1} x2={CX + boreHw + 0.5} y2={y1 + h - 1} stroke="#F8FAFC" strokeWidth="1.2" />
+                        <rect x={CX - boreHw} y={y1 - 2} width={boreHw * 2} height={h + 4} fill="#DBEAFE" stroke="#0F172A" strokeWidth="1.2" />
+                      </>
+                    ) : pProfile === 'esp_bypass' ? (
+                      <>
+                        <line x1={CX - localHw + 1} y1={y1 + 1} x2={CX - boreHw} y2={y1 + h - 1} stroke="#93C5FD" strokeWidth="1" />
+                        <line x1={CX - boreHw} y1={y1 + 1} x2={CX - localHw + 1} y2={y1 + h - 1} stroke="#93C5FD" strokeWidth="1" />
+                        <rect x={CX - boreHw} y={y1 - 1} width={boreHw * 2} height={h + 2} fill="#E0F2FE" stroke="#0F172A" strokeWidth="1.2" />
+                        <rect x={CX + boreHw + 2} y={y1 - 2} width="4.5" height={h + 4} fill="#EA580C" stroke="#7C2D12" strokeWidth="0.8" />
+                        <rect x={CX + boreHw + 8} y={y1} width="3.5" height={h} fill="#F8FAFC" stroke="#0F172A" strokeWidth="0.7" />
+                      </>
+                    ) : pProfile === 'hydrostatic' ? (
+                      <>
+                        <circle cx={CX - boreHw - sideW / 2} cy={cy} r={Math.min(4.2, Math.max(2.6, sideW * 0.38))} fill="#CCFBF1" stroke="#0F172A" strokeWidth="0.9" />
+                        <circle cx={CX + boreHw + sideW / 2} cy={cy} r={Math.min(4.2, Math.max(2.6, sideW * 0.38))} fill="#CCFBF1" stroke="#0F172A" strokeWidth="0.9" />
+                        <rect x={CX - boreHw} y={y1 - 1} width={boreHw * 2} height={h + 2} fill="#E0F2FE" stroke="#0F172A" strokeWidth="1.2" />
+                      </>
+                    ) : pProfile === 'mechanical_tension' ? (
+                      <>
+                        <polyline points={`${CX - localHw + 2},${y1 + 3} ${CX - boreHw - 1.5},${cy} ${CX - localHw + 2},${y1 + h - 3}`} fill="none" stroke="#C7D2FE" strokeWidth="1.4" />
+                        <polyline points={`${CX + localHw - 2},${y1 + 3} ${CX + boreHw + 1.5},${cy} ${CX + localHw - 2},${y1 + h - 3}`} fill="none" stroke="#C7D2FE" strokeWidth="1.4" />
+                        <rect x={CX - boreHw} y={y1 - 1} width={boreHw * 2} height={h + 2} fill="#E0F2FE" stroke="#0F172A" strokeWidth="1.2" />
+                      </>
+                    ) : (
+                      <>
+                        <line x1={CX - localHw + 1} y1={y1 + 1} x2={CX - boreHw} y2={y1 + h - 1} stroke="#94A3B8" strokeWidth="1" />
+                        <line x1={CX - boreHw} y1={y1 + 1} x2={CX - localHw + 1} y2={y1 + h - 1} stroke="#94A3B8" strokeWidth="1" />
+                        <line x1={CX + boreHw} y1={y1 + 1} x2={CX + localHw - 1} y2={y1 + h - 1} stroke="#94A3B8" strokeWidth="1" />
+                        <line x1={CX + localHw - 1} y1={y1 + 1} x2={CX + boreHw} y2={y1 + h - 1} stroke="#94A3B8" strokeWidth="1" />
+                        <rect x={CX - boreHw} y={y1 - 1} width={boreHw * 2} height={h + 2} fill="#E0F2FE" stroke="#0F172A" strokeWidth="1.2" />
+                      </>
+                    )}
+                    <text x={CX - localHw - 5} y={cy + 3} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill={pFill}>
+                      {pTag}
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'tac') {
+                const boreHw = Math.min(localHw - 5, Math.max(5.5, upHw + 1.5));
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <polygon points={`${CX - localHw + 1},${y1 + 2} ${CX - boreHw},${cy} ${CX - localHw + 1},${y1 + h - 2}`} fill="#4F46E5" stroke="#0F172A" strokeWidth="0.9" />
+                    <polygon points={`${CX + localHw - 1},${y1 + 2} ${CX + boreHw},${cy} ${CX + localHw - 1},${y1 + h - 2}`} fill="#4F46E5" stroke="#0F172A" strokeWidth="0.9" />
+                    <rect x={CX - boreHw} y={y1} width={boreHw * 2} height={h} rx="1.5" fill="#E0E7FF" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#4F46E5'} strokeWidth={isSel ? 2 : 1.3} />
+                    <text x={CX} y={cy + 2.5} textAnchor="middle" className="font-mono" fontSize="6.6" fontWeight="700" fill="#312E81">
+                      TAC
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'psn') {
+                const psnHw = Math.max(9.5, hw);
+                const hasTopHdSrpBelow = computed.tubing.some(
+                  (t) => t.kind === 'srp' && t.seatedPsnId === row.id && t.srpSeatMode === 'top_hold_down'
+                );
+                const hasBottomHdSrpAbove = computed.tubing.some(
+                  (t) => t.kind === 'srp' && t.seatedPsnId === row.id && (t.srpSeatMode ?? 'bottom_hold_down') === 'bottom_hold_down'
+                );
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - psnHw - 1.2}
+                      y={y1 - 1}
+                      width={psnHw * 2 + 2.4}
+                      height={h + 2}
+                      rx="3"
+                      fill="#FFFFFF"
+                      fillOpacity="0.95"
+                    />
+                    <rect
+                      x={CX - psnHw}
+                      y={y1}
+                      width={psnHw * 2}
+                      height={h}
+                      rx="2.5"
+                      fill={isSel ? '#FDE047' : '#FDE68A'}
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#B45309'}
+                      strokeWidth={isSel ? 2.2 : 1.6}
+                    />
+                    {hasBottomHdSrpAbove && (
+                      <polygon
+                        points={`${CX - Math.max(6, psnHw * 0.65)},${y1 - 1} ${CX + Math.max(6, psnHw * 0.65)},${y1 - 1} ${CX + Math.max(4.5, psnHw * 0.48)},${y1 + 3.4} ${CX - Math.max(4.5, psnHw * 0.48)},${y1 + 3.4}`}
+                        fill="#D97706"
+                        stroke="#78350F"
+                        strokeWidth="0.8"
+                      />
+                    )}
+                    {hasTopHdSrpBelow && (
+                      <>
+                        <line x1={CX} y1={y1} x2={CX} y2={y1 + 3.5} stroke="#5B21B6" strokeWidth="2.2" />
+                        <line x1={CX} y1={y1 + h - 3.5} x2={CX} y2={y1 + h} stroke="#5B21B6" strokeWidth="2.2" />
+                      </>
+                    )}
+                    <line x1={CX - psnHw} y1={y1 + 2.5} x2={CX + psnHw} y2={y1 + 2.5} stroke="#D97706" strokeWidth="0.8" />
+                    <line x1={CX - psnHw} y1={y1 + h - 2.5} x2={CX + psnHw} y2={y1 + h - 2.5} stroke="#D97706" strokeWidth="0.8" />
+                    <text x={CX} y={cy + 3.1} textAnchor="middle" className="font-mono" fontSize={psnHw >= 11.5 ? '8.6' : '7.4'} fontWeight="800" fill="#78350F">
+                      PSN
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'nipple') {
+                const nipHw = Math.max(8.5, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - nipHw - 1} y={y1 - 1} width={nipHw * 2 + 2} height={h + 2} rx="2.5" fill="#FFFFFF" fillOpacity="0.94" />
+                    <rect x={CX - nipHw} y={y1} width={nipHw * 2} height={h} rx="2" fill="#FEF3C7" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#B45309'} strokeWidth={isSel ? 2 : 1.4} />
+                    <text x={CX} y={cy + 2.6} textAnchor="middle" className="font-mono" fontSize="6.8" fontWeight="800" fill="#78350F">
+                      XN
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'crossover') {
+                // True tapered trapezoid connecting upper pipe OD to lower pipe OD!
+                const sameOd = Math.abs(upHw - dnHw) < 0.4;
+                const topHw = Math.min(localHw - 2, sameOd ? Math.max(9.5, hw + 1.2) : Math.max(6.2, upHw + 1.8));
+                const botHw = Math.min(localHw - 2, sameOd ? Math.max(6.8, hw - 2.0) : Math.max(6.2, dnHw + 1.8));
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <polygon
+                      points={`${CX - topHw - 1},${y1 - 1} ${CX + topHw + 1},${y1 - 1} ${CX + botHw + 1},${y1 + h + 1} ${CX - botHw - 1},${y1 + h + 1}`}
+                      fill="#FFFFFF"
+                      fillOpacity="0.94"
+                    />
+                    <polygon
+                      points={`${CX - topHw},${y1} ${CX + topHw},${y1} ${CX + botHw},${y1 + h} ${CX - botHw},${y1 + h}`}
+                      fill="#EDE9FE"
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#6D28D9'}
+                      strokeWidth={isSel ? 2.2 : 1.5}
+                    />
+                    <text x={CX} y={cy + 2.6} textAnchor="middle" className="font-mono" fontSize="6.6" fontWeight="800" fill="#4C1D95">
+                      XO
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'check_valve') {
+                const cvHw = Math.max(8.5, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - cvHw} y={y1} width={cvHw * 2} height={h} rx="2" fill="#CCFBF1" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0F766E'} strokeWidth={isSel ? 2 : 1.4} />
+                    <circle cx={CX} cy={cy - 1.5} r="3.2" fill="#0F766E" />
+                    <polyline points={`${CX - 5.5},${cy + 4} ${CX},${cy + 1} ${CX + 5.5},${cy + 4}`} fill="none" stroke="#134E4A" strokeWidth="1.4" />
+                    <text x={CX - cvHw - 4} y={cy + 2.8} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill="#0F766E">
+                      CV
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'drain_sub') {
+                const dHw = Math.max(8, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - dHw} y={y1} width={dHw * 2} height={h} rx="1.5" fill="#E0F2FE" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0284C7'} strokeWidth={isSel ? 2 : 1.4} />
+                    <line x1={CX - dHw - 1.5} y1={cy} x2={CX + dHw + 1.5} y2={cy} stroke="#0369A1" strokeWidth="1.6" strokeDasharray="3 2" />
+                    <text x={CX - dHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.6" fontWeight="700" fill="#0284C7">
+                      DRN
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'chem_inj') {
+                const cHw = Math.max(8, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - cHw} y={y1} width={cHw * 2 + 2} height={h} rx="2" fill="#D1FAE5" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#059669'} strokeWidth={isSel ? 2 : 1.4} />
+                    <rect x={CX + cHw - 5.5} y={cy - 5} width="5.5" height="10" rx="1" fill="#059669" />
+                    <text x={CX - cHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.6" fontWeight="700" fill="#059669">
+                      CIM
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'seal_assembly') {
+                const sHw = Math.max(8, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - sHw} y={y1} width={sHw * 2} height={h} rx="1.5" fill="#E2E8F0" stroke={isSel ? '#1D4ED8' : '#334155'} strokeWidth={isSel ? 2 : 1.4} />
+                    {[-0.3, -0.1, 0.1, 0.3].map((f) => (
+                      <line key={f} x1={CX - sHw} y1={cy + h * f} x2={CX + sHw} y2={cy + h * f} stroke="#0F172A" strokeWidth="1.1" />
+                    ))}
+                    <text x={CX - sHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#334155">
+                      SEAL
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'on_off_tool' || row.kind === 'shear_sub') {
+                const isShear = row.kind === 'shear_sub';
+                const tHw = Math.max(8.5, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - tHw}
+                      y={y1}
+                      width={tHw * 2}
+                      height={h}
+                      rx="1.5"
+                      fill={isShear ? '#FEE2E2' : '#F1F5F9'}
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : isShear ? '#991B1B' : '#475569'}
+                      strokeWidth={isSel ? 2 : 1.4}
+                    />
+                    <text x={CX} y={cy + 2.6} textAnchor="middle" className="font-mono" fontSize="6.4" fontWeight="800" fill={isShear ? '#991B1B' : '#1E293B'}>
+                      {isShear ? 'SHR' : 'O/O'}
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'catcher_sub') {
+                const cHw = Math.max(8.5, hw);
+                const ballR = Math.min(3.1, Math.max(2.1, cHw * 0.25));
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - cHw}
+                      y={y1}
+                      width={cHw * 2}
+                      height={h}
+                      rx="1.8"
+                      fill={isSel ? '#FDE68A' : '#FEF3C7'}
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#B45309'}
+                      strokeWidth={isSel ? 2.1 : 1.5}
+                    />
+                    {/* Tapered internal ball seat + dashed shear pins + setting ball */}
+                    <polyline
+                      points={`${CX - cHw + 2},${y1 + 3} ${CX - ballR - 0.8},${cy + 2.5} ${CX + ballR + 0.8},${cy + 2.5} ${CX + cHw - 2},${y1 + 3}`}
+                      fill="none"
+                      stroke="#78350F"
+                      strokeWidth="1.25"
+                    />
+                    <line
+                      x1={CX - cHw - 1}
+                      y1={cy + 2.8}
+                      x2={CX + cHw + 1}
+                      y2={cy + 2.8}
+                      stroke="#92400E"
+                      strokeWidth="1"
+                      strokeDasharray="2 1.5"
+                    />
+                    <circle
+                      cx={CX}
+                      cy={cy - ballR * 0.2}
+                      r={ballR}
+                      fill="#B45309"
+                      stroke="#451A03"
+                      strokeWidth="0.9"
+                    />
+                    <text
+                      x={CX - cHw - 4}
+                      y={cy + 2.6}
+                      textAnchor="end"
+                      className="font-mono"
+                      fontSize="6.4"
+                      fontWeight="800"
+                      fill="#B45309"
+                    >
+                      CTCH
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'pdg') {
+                const pHw = Math.max(7.5, upHw + 1);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - pHw} y={y1} width={pHw * 2} height={h} rx="2" fill="#E0F2FE" stroke="#0E7490" strokeWidth="1.3" />
+                    <rect x={CX + pHw} y={y1 + 2} width="6" height={Math.max(10, h - 4)} rx="1.5" fill="#0E7490" stroke="#0F172A" strokeWidth="0.9" />
+                    <text x={CX - pHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.6" fontWeight="700" fill="#0E7490">
+                      PDG
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'y_tool') {
+                const yTopHw = Math.max(8, upHw + 1.5);
+                const yBotHw = Math.min(localHw - 2, Math.max(12, hw + 2.5));
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <polygon
+                      points={`${CX - yTopHw},${y1} ${CX + yTopHw},${y1} ${CX + yBotHw},${y1 + h} ${CX - yBotHw},${y1 + h}`}
+                      fill="#DBEAFE"
+                      stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#1E40AF'}
+                      strokeWidth={isSel ? 2 : 1.4}
+                    />
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="6.4" fontWeight="800" fill="#1E3A8A">
+                      Y-TL
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'wleg') {
+                const wHw = Math.max(5.5, upHw + 0.8);
+                return (
+                  <polygon
+                    key={row.id}
+                    points={`${CX - wHw},${y1} ${CX + wHw},${y1} ${CX + wHw},${y1 + h * 0.5} ${CX - wHw},${y1 + h}`}
+                    fill="#475569"
+                    stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0F172A'}
+                    strokeWidth="1.2"
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  />
+                );
+              }
+
+              if (row.kind === 'bull_plug') {
+                const bHw = Math.max(5.5, upHw + 0.8);
+                return (
+                  <path
+                    key={row.id}
+                    d={`M ${CX - bHw} ${y1} L ${CX + bHw} ${y1} L ${CX + bHw} ${y1 + h * 0.52} A ${bHw} ${h * 0.48} 0 0 1 ${CX - bHw} ${y1 + h * 0.52} Z`}
+                    fill="#334155"
+                    stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0F172A'}
+                    strokeWidth="1.2"
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  />
+                );
+              }
+
+              if (row.kind === 'esp') {
+                const espHw = Math.max(9.5, hw);
+                const neckHw = Math.min(espHw - 1.5, Math.max(5, upHw));
+                const espStroke = selectedElement?.id === row.id ? '#2563EB' : '#0F172A';
+                const bodyH = Math.max(46, h - 7);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <polygon points={`${CX - neckHw},${y1} ${CX + neckHw},${y1} ${CX + espHw},${y1 + 7} ${CX - espHw},${y1 + 7}`} fill="#1D4ED8" stroke={espStroke} strokeWidth="0.9" />
+                    <rect x={CX - espHw} y={y1 + 7} width={espHw * 2} height={bodyH * 0.39} fill="#2563EB" stroke={espStroke} strokeWidth="1" />
+                    <text x={CX} y={y1 + 7 + bodyH * 0.25} textAnchor="middle" className="font-mono" fontSize={espHw >= 11 ? '9.0' : '7.8'} fontWeight="800" fill="#FFFFFF">
+                      ESP
+                    </text>
+                    <rect x={CX - espHw} y={y1 + 7 + bodyH * 0.39} width={espHw * 2} height={bodyH * 0.16} fill="#E2E8F0" stroke={espStroke} strokeWidth="0.9" />
+                    <rect x={CX - espHw} y={y1 + 7 + bodyH * 0.55} width={espHw * 2} height={bodyH * 0.16} fill="#334155" stroke={espStroke} strokeWidth="0.9" />
+                    <rect x={CX - espHw} y={y1 + 7 + bodyH * 0.71} width={espHw * 2} height={Math.max(10, bodyH * 0.29)} rx="4" fill="#1E3A8A" stroke={espStroke} strokeWidth="1" />
+                  </g>
+                );
+              }
+
+              if (row.kind === 'srp') {
+                const srpHw = Math.max(8, hw);
+                const seatMode = row.srpSeatMode ?? 'bottom_hold_down';
+                const hasLinkedPsn = Boolean(
+                  row.seatedPsnId && computed.tubing.some((t) => t.id === row.seatedPsnId && t.kind === 'psn')
+                );
+                const cupW = Math.max(5.5, srpHw * 0.78);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect
+                      x={CX - srpHw}
+                      y={y1}
+                      width={srpHw * 2}
+                      height={h}
+                      rx="2.5"
+                      fill="#7C3AED"
+                      stroke={selectedElement?.id === row.id ? '#2563EB' : '#0F172A'}
+                      strokeWidth={isSel ? 2 : 1.2}
+                    />
+                    {/* Interlocked Hold-Down Seating Cup / Lock Collar engaging the linked PSN */}
+                    {hasLinkedPsn && seatMode === 'bottom_hold_down' && (
+                      <polygon
+                        points={`${CX - srpHw + 1},${y1 + h - 4} ${CX + srpHw - 1},${y1 + h - 4} ${CX + cupW},${y1 + h + 3.5} ${CX - cupW},${y1 + h + 3.5}`}
+                        fill="#F59E0B"
+                        stroke="#78350F"
+                        strokeWidth="1"
+                      />
+                    )}
+                    {hasLinkedPsn && seatMode === 'top_hold_down' && (
+                      <polygon
+                        points={`${CX - cupW},${y1 - 3.5} ${CX + cupW},${y1 - 3.5} ${CX + srpHw - 1},${y1 + 4} ${CX - srpHw + 1},${y1 + 4}`}
+                        fill="#F59E0B"
+                        stroke="#78350F"
+                        strokeWidth="1"
+                      />
+                    )}
+                    <circle cx={CX} cy={y1 + (hasLinkedPsn && seatMode === 'top_hold_down' ? 11 : 9)} r="2.6" fill="#FDE68A" stroke="#0F172A" strokeWidth="0.7" />
+                    <circle cx={CX} cy={y1 + h - (hasLinkedPsn && seatMode === 'bottom_hold_down' ? 11 : 8)} r="2.6" fill="#FDE68A" stroke="#0F172A" strokeWidth="0.7" />
+                    <text x={CX} y={cy + 2.5} textAnchor="middle" className="font-mono" fontSize="7.0" fontWeight="700" fill="#FFFFFF">
+                      SRP
+                    </text>
+                  </g>
+                );
+              }
+
+              if (row.kind === 'pcp') {
+                const pcpHw = Math.max(8, hw);
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x={CX - pcpHw} y={y1} width={pcpHw * 2} height={h} rx="2.5" fill="#0D9488" stroke={selectedElement?.id === row.id ? '#2563EB' : '#0F172A'} strokeWidth={isSel ? 2 : 1.2} />
+                    <path
+                      d={`M ${CX - 4} ${y1 + 6} Q ${CX + 5} ${y1 + 12} ${CX - 4} ${y1 + 18} Q ${CX + 5} ${y1 + 24} ${CX - 4} ${y1 + 30}`}
+                      fill="none"
+                      stroke="#CCFBF1"
+                      strokeWidth="1.6"
+                    />
+                    <text x={CX - pcpHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#0D9488">
+                      PCP
+                    </text>
+                  </g>
+                );
+              }
+              return null;
+            })}
+
+            {/* PUMP-SPECS-DRIVEN SCALED SRP INSERT PUMP HUNG/SEATED AT TARGET PSN (Rod String sits behind Pass 2 tools!) */}
+            {computed.pumpSpecsSrp && !computed.srpRow && (() => {
+              const psnSrp = computed.pumpSpecsSrp;
+              const psnL = stringLayout.get(psnSrp.targetPsn.id);
+              if (!psnL) return null;
+              const rawScaledH = Math.abs(
+                depthToY(psnSrp.targetPsn.bottomDepthFt + psnSrp.pumpLengthFt) -
+                  depthToY(psnSrp.targetPsn.bottomDepthFt)
+              );
+              const scaledPumpH = Math.max(15, Math.min(28, rawScaledH * 2.2 + 12));
+              const isTopHd = psnSrp.seatMode === 'top_hold_down';
+              const pumpTopY = isTopHd
+                ? psnL.visBotY + 0.5
+                : Math.max(TOP_Y + 18, psnL.visTopY - scaledPumpH);
+              const pumpBotY = isTopHd
+                ? Math.min(bottomY - 8, psnL.visBotY + scaledPumpH)
+                : psnL.visTopY - 0.5;
+              const actualPumpH = Math.max(14, pumpBotY - pumpTopY);
+              const pumpCy = (pumpTopY + pumpBotY) / 2;
+              // Slim insert-pump OD that fits neatly INSIDE the tubing & PSN bore!
+              const srpHw = Math.max(4.4, Math.min(psnL.pipeHw - 0.5, psnL.toolHw * 0.52));
+              const cupW = Math.min(psnL.toolHw - 1.5, srpHw + 1.6);
+
+              return (
+                <g>
+                  {/* Surface Stuffing Box Cap above Wellhead/Tubing Hanger */}
+                  <rect
+                    x={CX - 3.6}
+                    y={TOP_Y - 17}
+                    width="7.2"
+                    height="4.5"
+                    rx="1"
+                    fill="#5B21B6"
+                    stroke="#0F172A"
+                    strokeWidth="0.8"
+                  />
+
+                  {/* Proportionally Scaled Insert Rod Pump Barrel + Hold-Down Seating Collar */}
+                  <g
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId('pump-specs-srp')}
+                    onMouseLeave={() => setHoveredId(null)}
+                  >
+                    {/* Slim metallic insert pump barrel */}
+                    <rect
+                      x={CX - srpHw}
+                      y={pumpTopY}
+                      width={srpHw * 2}
+                      height={actualPumpH}
+                      rx="1.8"
+                      fill="#6D28D9"
+                      stroke={hoveredId === 'pump-specs-srp' ? '#2563EB' : '#1E1B4B'}
+                      strokeWidth={hoveredId === 'pump-specs-srp' ? 1.8 : 1.05}
+                    />
+                    {/* Subtle metallic barrel sheen */}
+                    <line
+                      x1={CX - srpHw * 0.45}
+                      y1={pumpTopY + 2}
+                      x2={CX - srpHw * 0.45}
+                      y2={pumpBotY - 2}
+                      stroke="#DDD6FE"
+                      strokeWidth="0.9"
+                      opacity="0.55"
+                    />
+                    {/* Amber API 11AX Hold-Down Seating Collar interlocked at PSN shoulder */}
+                    {isTopHd ? (
+                      <polygon
+                        points={`${CX - cupW},${psnL.visBotY - 1.2} ${CX + cupW},${psnL.visBotY - 1.2} ${CX + srpHw},${psnL.visBotY + 3.2} ${CX - srpHw},${psnL.visBotY + 3.2}`}
+                        fill="#F59E0B"
+                        stroke="#78350F"
+                        strokeWidth="0.85"
+                      />
+                    ) : (
+                      <polygon
+                        points={`${CX - srpHw},${psnL.visTopY - 3.2} ${CX + srpHw},${psnL.visTopY - 3.2} ${CX + cupW},${psnL.visTopY + 1.2} ${CX - cupW},${psnL.visTopY + 1.2}`}
+                        fill="#F59E0B"
+                        stroke="#78350F"
+                        strokeWidth="0.85"
+                      />
+                    )}
+                    {/* Traveling & Standing Valve Balls */}
+                    <circle
+                      cx={CX}
+                      cy={pumpTopY + (isTopHd ? Math.min(7, actualPumpH * 0.35) : Math.min(5, actualPumpH * 0.25))}
+                      r="1.35"
+                      fill="#FDE68A"
+                      stroke="#1E1B4B"
+                      strokeWidth="0.45"
+                    />
+                    <circle
+                      cx={CX}
+                      cy={pumpBotY - (!isTopHd ? Math.min(7, actualPumpH * 0.35) : Math.min(4.5, actualPumpH * 0.22))}
+                      r="1.35"
+                      fill="#FDE68A"
+                      stroke="#1E1B4B"
+                      strokeWidth="0.45"
+                    />
+                    {/* Clean side-aligned engineering micro tag so narrow scaled barrel stays sleek */}
+                    <text
+                      x={CX - Math.max(psnL.pipeHw, srpHw) - 4}
+                      y={pumpCy + 2.4}
+                      textAnchor="end"
+                      className="font-mono"
+                      fontSize="6.6"
+                      fontWeight="800"
+                      fill="#5B21B6"
+                    >
+                      SRP
+                    </text>
+                  </g>
+                </g>
+              );
+            })()}
+
+            {/* PERFORATION JETS (Parent Hole — ST perforations render on Sidetrack branch above) */}
+            {computed.perforations
+              .filter((perf) => !isItemOnSidetrack(perf.branch, activeSidetrack))
+              .map((perf) => {
+              const pal = getPerfStatusPalette(perf.status);
+              const y1 = depthToY(perf.fromFt);
+              const y2 = depthToY(perf.toFt);
+              const rawH = Math.max(0, y2 - y1);
+              const trueH = Math.max(10, rawH);
+              const topY = rawH < 10 ? (y1 + y2) / 2 - trueH / 2 : y1;
+              const botY = topY + trueH;
+              const perfHw = getBoreHwAtDepth((perf.fromFt + perf.toFt) / 2);
+              const shotCount = Math.max(3, Math.min(22, Math.round(trueH / 7.2)));
+              const jetHalf = Math.min(4.8, Math.max(2.6, (trueH / shotCount) * 0.48));
+              const jetLen = Math.max(15, Math.min(26, perfHw * 0.78));
+              const shots = Array.from({ length: shotCount }, (_, k) => {
+                const frac = (k + 0.5) / shotCount;
+                const sy = topY + frac * trueH;
+                const shotMd = perf.fromFt + frac * Math.max(0, perf.toFt - perf.fromFt);
+                const shotHw = getBoreHwAtDepth(shotMd);
+                const sJetLen = Math.max(15, Math.min(26, shotHw * 0.78));
+                return { sy, shotHw, sJetLen };
+              });
+              const active = hoveredId === perf.id || selectedElement?.id === perf.id;
+              return (
+                <g
+                  key={perf.id}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId(perf.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => handleSelectSketchElement('perf', perf.id)}
+                >
+                  {pal.isCemented && (
+                    <>
+                      {/* Squeezed-Cement Hatched Collar Behind Casing Across Exact True-Scaled Perforated Interval */}
+                      <rect
+                        x={CX - perfHw - jetLen}
+                        y={topY}
+                        width={jetLen}
+                        height={trueH}
+                        fill="url(#cad-perf-cement-hatch)"
+                        stroke="#334155"
+                        strokeWidth="1"
+                      />
+                      <rect
+                        x={CX + perfHw}
+                        y={topY}
+                        width={jetLen}
+                        height={trueH}
+                        fill="url(#cad-perf-cement-hatch)"
+                        stroke="#334155"
+                        strokeWidth="1"
+                      />
+                    </>
+                  )}
+                  {shots.map(({ sy, shotHw, sJetLen }, sIdx) => (
+                    <g key={sIdx}>
+                      <polygon
+                        points={`${CX - shotHw},${sy - jetHalf} ${CX - shotHw},${sy + jetHalf} ${CX - shotHw - sJetLen},${sy}`}
+                        fill={
+                          pal.isCemented
+                            ? 'url(#cad-perf-cement-hatch)'
+                            : pal.isProposed
+                            ? '#FEF3C7'
+                            : `#${pal.primaryHex}`
+                        }
+                        stroke={`#${pal.darkTextHex}`}
+                        strokeDasharray={pal.isProposed ? '2 1' : undefined}
+                        strokeWidth={active ? 1.25 : 0.85}
+                      />
+                      <polygon
+                        points={`${CX + shotHw},${sy - jetHalf} ${CX + shotHw},${sy + jetHalf} ${CX + shotHw + sJetLen},${sy}`}
+                        fill={
+                          pal.isCemented
+                            ? 'url(#cad-perf-cement-hatch)'
+                            : pal.isProposed
+                            ? '#FEF3C7'
+                            : `#${pal.primaryHex}`
+                        }
+                        stroke={`#${pal.darkTextHex}`}
+                        strokeDasharray={pal.isProposed ? '2 1' : undefined}
+                        strokeWidth={active ? 1.25 : 0.85}
+                      />
+                    </g>
+                  ))}
+                </g>
+              );
+            })}
+
+            {/* ONE clean sequential Zone Badge (A, B, C, D, E) per contiguous parent-hole zone group on the left */}
+            {buildPerfDisplayGroups(
+              computed.perforations.filter((p) => !isItemOnSidetrack(p.branch, activeSidetrack)),
+              computed.barriers
+            ).zoneGroups.map((zg) => {
+              const firstP = zg.items[0];
+              const lastP = zg.items[zg.items.length - 1];
+              const pal = getPerfStatusPalette(firstP.status);
+              const groupMidMd = (firstP.fromFt + lastP.toFt) / 2;
+              const groupMidY = depthToY(groupMidMd);
+              const gHw = getBoreHwAtDepth(groupMidMd);
+              const gJetLen = Math.max(15, Math.min(26, gHw * 0.78));
+              return (
+                <text
+                  key={`zbadge-${zg.startIndex}-${zg.code}`}
+                  x={CX - gHw - gJetLen - 10}
+                  y={groupMidY + 4.5}
+                  textAnchor="middle"
+                  className="font-mono"
+                  fontSize="13.5"
+                  fontWeight="800"
+                  fill={`#${pal.primaryHex}`}
+                >
+                  {zg.code}
+                </text>
+              );
+            })}
+
+            {/* DOWNHOLE BARRIERS & PLUGS (Parent Hole — ST barriers render on Sidetrack branch above) */}
+            {computed.barriers
+              .filter((bar) => !isItemOnSidetrack(bar.branch, activeSidetrack))
+              .map((bar) => {
+              const y1 = depthToY(bar.topDepthFt);
+              const y2 = depthToY(bar.bottomDepthFt);
+              const active = hoveredId === bar.id;
+              const isSel = active || selectedElement?.id === bar.id;
+              const barHw = getBoreHwAtDepth(bar.topDepthFt);
+
+              if (bar.kind === 'cement_plug') {
+                const effBotFt =
+                  bar.bottomDepthFt > bar.topDepthFt
+                    ? bar.bottomDepthFt
+                    : Math.max(bar.topDepthFt + 100, sortedCasings[sortedCasings.length - 1]?.shoeDepthFt ?? bar.topDepthFt + 100);
+                const effY2 = Math.max(y1 + 16, depthToY(effBotFt));
+                const resolvedBotFt =
+                  bar.bottomDepthFt > bar.topDepthFt
+                    ? bar.bottomDepthFt
+                    : bar.topDepthFt + ((effY2 - y1) / Math.max(1, plotH)) * maxDepthFt;
+                const polyPts = buildSteppedPlugPolygon(bar.topDepthFt, resolvedBotFt, 1.5);
+                return (
+                  <g
+                    key={bar.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(bar.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                  >
+                    <polygon
+                      points={polyPts}
+                      fill="url(#cad-plug-hatch)"
+                      stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                      strokeWidth={isSel ? 2 : 1.2}
+                    />
+                    <line x1={CX - barHw} y1={y1} x2={CX + barHw} y2={y1} stroke="#0F172A" strokeWidth="2" />
+                  </g>
+                );
+              }
+
+              if (bar.kind === 'bridge_plug') {
+                const { visY, bpHalfH, capH } = getBarrierVisualLayout(bar);
+                const bpHalf = Math.max(6, barHw - 1);
+                const plugTopY = visY - bpHalfH;
+                const plugH = bpHalfH * 2;
+                return (
+                  <g
+                    key={bar.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(bar.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                  >
+                    {capH > 0 && (
+                      <rect
+                        x={CX - bpHalf}
+                        y={plugTopY - capH}
+                        width={bpHalf * 2}
+                        height={capH}
+                        fill="url(#cad-plug-hatch)"
+                        stroke="#475569"
+                        strokeWidth="0.9"
+                      />
+                    )}
+                    <rect
+                      x={CX - bpHalf}
+                      y={plugTopY}
+                      width={bpHalf * 2}
+                      height={plugH}
+                      fill="#1E293B"
+                      stroke={isSel ? '#2563EB' : '#0F172A'}
+                      strokeWidth={isSel ? 1.8 : 1.1}
+                    />
+                    <line x1={CX - bpHalf + 1} y1={plugTopY} x2={CX + bpHalf - 1} y2={plugTopY + plugH} stroke="#94A3B8" strokeWidth="1.05" />
+                    <line x1={CX + bpHalf - 1} y1={plugTopY} x2={CX - bpHalf + 1} y2={plugTopY + plugH} stroke="#94A3B8" strokeWidth="1.05" />
+                    <rect x={CX - barHw - 1} y={visY - 3.5} width="3" height="7" fill="#0F172A" />
+                    <rect x={CX + barHw - 2} y={visY - 3.5} width="3" height="7" fill="#0F172A" />
+                    <text x={CX - barHw - 6} y={visY + 2.5} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill="#1E293B">
+                      BP
+                    </text>
+                  </g>
+                );
+              }
+
+              if (bar.kind === 'cement_retainer') {
+                const { visY, bpHalfH } = getBarrierVisualLayout(bar);
+                const crHalf = Math.max(6, barHw - 1);
+                return (
+                  <g
+                    key={bar.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(bar.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                  >
+                    <rect
+                      x={CX - crHalf}
+                      y={visY - bpHalfH}
+                      width={crHalf * 2}
+                      height={bpHalfH * 2}
+                      fill="#475569"
+                      stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                      strokeWidth={isSel ? 2 : 1.1}
+                    />
+                    <circle cx={CX} cy={visY} r="2.8" fill="#F8FAFC" stroke="#0F172A" strokeWidth="0.9" />
+                    <text x={CX - barHw - 6} y={visY + 2.5} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill="#334155">
+                      CR
+                    </text>
+                  </g>
+                );
+              }
+
+              // Tubing Plug (sized strictly to enclosing tubing ID at setting depth)
+              const tbgAtPlug = computed.tubing.find(
+                (t) =>
+                  t.kind !== 'datum' &&
+                  t.kind !== 'hanger' &&
+                  bar.topDepthFt >= t.topDepthFt - 0.5 &&
+                  bar.topDepthFt <= t.bottomDepthFt + 0.5
+              );
+              const tbgPlugLayout = tbgAtPlug ? stringLayout.get(tbgAtPlug.id) : undefined;
+              const tPlugHw = tbgPlugLayout
+                ? Math.max(3.8, Math.min(barHw - 2, tbgPlugLayout.pipeHw - 0.6))
+                : Math.min(6, barHw - 2);
+              return (
+                <g
+                  key={bar.id}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId(bar.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                >
+                  <rect
+                    x={CX - tPlugHw}
+                    y={y1 - 5}
+                    width={tPlugHw * 2}
+                    height="10"
+                    rx="1.5"
+                    fill="#334155"
+                    stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                    strokeWidth={isSel ? 2 : 1.1}
+                  />
+                </g>
+              );
+            })}
+
+            {/* OPEN HOLE SECTIONS — Organic Jagged Rock Walls, Step-Down Shoulders, TD Cap & Clickable Labels */}
+            {openHoleGeoms.map((ohg, ohIdx) => {
+              if (ohg.span <= 4) return null;
+              const oh = ohg.oh;
+              const isOnlyOh = openHoleGeoms.length === 1;
+              const calloutId = isOnlyOh ? 'open-hole' : `open-hole-${oh.id}`;
+              const cleanSize = oh.size.trim().endsWith('"') ? oh.size.trim() : `${oh.size.trim()}"`;
+              const ohDefaultTitle = `${cleanSize} OH`;
+              const ohDefaultSub =
+                oh.formation?.trim() ||
+                (isOnlyOh ? computed.header.targetFormation : `${oh.topDepthFt.toLocaleString()}'–${oh.bottomDepthFt.toLocaleString()}'`);
+              const ohOv = computed.calloutOverrides?.[calloutId];
+              const ohTitle = ohOv?.title?.trim() || ohDefaultTitle;
+              const ohSub = ohOv?.sub?.trim() || ohDefaultSub;
+              const prevOhg = ohIdx > 0 ? openHoleGeoms[ohIdx - 1] : null;
+              const isDeepest = ohIdx === openHoleGeoms.length - 1;
+              // Place label inside the unobstructed portion below deepest overlapping casing shoe if possible
+              const deepestOverlapShoeY = sortedCasings.reduce((maxY, csg) => {
+                const runInfo = getCasingRunInfo(csg);
+                const cTop = runInfo.isLiner ? runInfo.topDepthFt : 0;
+                if (oh.topDepthFt < csg.shoeDepthFt && oh.bottomDepthFt > cTop) {
+                  return Math.max(maxY, depthToY(csg.shoeDepthFt));
+                }
+                return maxY;
+              }, ohg.topY);
+              const labelTopY = Math.min(ohg.botY, Math.max(ohg.topY, deepestOverlapShoeY));
+              const labelSpan = ohg.botY - labelTopY;
+              const labelMidY = (labelTopY + ohg.botY) / 2;
+
+              return (
+                <g
+                  key={`oh-fg-${oh.id}`}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId('td')}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() =>
+                    setEditingCallout({
+                      id: calloutId,
+                      defaultTitle: ohDefaultTitle,
+                      defaultSub: ohDefaultSub,
+                      titleDraft: ohTitle,
+                      subDraft: ohSub,
+                    })
+                  }
+                >
+                  <title>{`${ohTitle} (${oh.topDepthFt.toLocaleString()}'–${oh.bottomDepthFt.toLocaleString()}' MD) — click to edit label`}</title>
+                  {/* Step-down rock shoulder where upper open hole meets a narrower/wider lower section */}
+                  {prevOhg && Math.abs(prevOhg.ohHw - ohg.ohHw) > 1.5 && Math.abs(ohg.topY - prevOhg.botY) < 6 && (
+                    <>
+                      <line
+                        x1={CX - Math.max(prevOhg.ohHw, ohg.ohHw)}
+                        y1={ohg.topY}
+                        x2={CX - Math.min(prevOhg.ohHw, ohg.ohHw)}
+                        y2={ohg.topY}
+                        stroke="#334155"
+                        strokeWidth="2"
+                      />
+                      <line
+                        x1={CX + Math.min(prevOhg.ohHw, ohg.ohHw)}
+                        y1={ohg.topY}
+                        x2={CX + Math.max(prevOhg.ohHw, ohg.ohHw)}
+                        y2={ohg.topY}
+                        stroke="#334155"
+                        strokeWidth="2"
+                      />
+                    </>
+                  )}
+                  <path
+                    d={ohg.leftPath}
+                    fill="none"
+                    stroke="#334155"
+                    strokeWidth="1.9"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={ohg.rightPath}
+                    fill="none"
+                    stroke="#334155"
+                    strokeWidth="1.9"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  {isDeepest && (
+                    <line
+                      x1={CX - ohg.ohHw - 8}
+                      y1={ohg.botY}
+                      x2={CX + ohg.ohHw + 8}
+                      y2={ohg.botY}
+                      stroke="#0F172A"
+                      strokeWidth="2.5"
+                    />
+                  )}
+                  {labelSpan >= 24 && (
+                    <>
+                      <text
+                        x={CX}
+                        y={ohSub && labelSpan >= 40 ? labelMidY - 2 : labelMidY + 3}
+                        textAnchor="middle"
+                        className="font-mono"
+                        fontSize={ohg.ohHw < 24 ? '9.2' : '10.5'}
+                        fontWeight="800"
+                        fill="#1E293B"
+                      >
+                        {ohTitle}
+                      </text>
+                      {ohSub && labelSpan >= 40 && (
+                        <text
+                          x={CX}
+                          y={labelMidY + 11}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize={ohg.ohHw < 24 ? '8.5' : '9.6'}
+                          fontWeight="700"
+                          fill="#334155"
+                        >
+                          {ohSub}
+                        </text>
+                      )}
+                    </>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* CALLOUT LEADER LINES (Click ANY label to edit its text directly on the sketch!) */}
+            {liveCallouts.map((c) => {
+              const active = hoveredId === c.hoverKey || editingCallout?.id === c.id;
+              const color = `#${c.colorHex}`;
+              const elbowX = 224;
+              const labelX = 236;
+              const displayTitle = c.title.length > 31 ? `${c.title.slice(0, 30)}…` : c.title;
+              const subLines = c.renderSubLines ?? [c.sub];
+              const lineStep = 10.5;
+              const boxH = 19.5 + subLines.length * lineStep;
+              const anchors =
+                c.extraAnchors && c.extraAnchors.length > 0
+                  ? c.extraAnchors
+                  : [{ xFrom: c.xFrom, trueY: c.trueY, colorHex: c.colorHex }];
+
+              return (
+                <g
+                  key={c.id}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId(c.hoverKey)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() =>
+                    setEditingCallout({
+                      id: c.id,
+                      category: c.category,
+                      hoverKey: c.hoverKey,
+                      defaultTitle: c.defaultTitle,
+                      defaultSub: c.defaultSub,
+                      titleDraft: c.title,
+                      subDraft: c.sub,
+                    })
+                  }
+                >
+                  <title>Click to edit label text directly</title>
+                  {anchors.map((an, aIdx) => {
+                    const anColor = `#${an.colorHex}`;
+                    return (
+                      <g key={aIdx}>
+                        <polyline
+                          points={`${an.xFrom},${an.trueY} ${elbowX},${an.trueY} ${labelX - 7},${c.labelY} ${labelX - 2},${c.labelY}`}
+                          fill="none"
+                          stroke={anColor}
+                          strokeWidth={active ? 2.3 : 1.4}
+                          strokeOpacity={active ? 1 : 0.88}
+                        />
+                        <circle cx={an.xFrom} cy={an.trueY} r={active ? 3.8 : 2.6} fill={anColor} />
+                      </g>
+                    );
+                  })}
+                  <rect
+                    x={labelX - 2}
+                    y={c.labelY - 14.5}
+                    width="203"
+                    height={boxH}
+                    rx="2"
+                    fill={editingCallout?.id === c.id ? '#DBEAFE' : active ? '#EFF6FF' : '#FFFFFF'}
+                    fillOpacity={active ? 0.98 : 0.92}
+                    stroke={editingCallout?.id === c.id ? '#2563EB' : active ? color : c.hasOverride ? '#94A3B8' : 'transparent'}
+                    strokeDasharray={c.hasOverride && !active ? '2 2' : undefined}
+                    strokeWidth={editingCallout?.id === c.id ? 1.5 : 1}
+                  />
+                  <text x={labelX + 2} y={c.labelY - 1.5} className="font-sans" fontSize="10.8" fontWeight="800" fill={color}>
+                    {displayTitle}
+                  </text>
+                  {subLines.map((line, lIdx) => {
+                    const displayLine = line.length > 40 ? `${line.slice(0, 39)}…` : line;
+                    return (
+                      <text
+                        key={lIdx}
+                        x={labelX + 2}
+                        y={c.labelY + 11.5 + lIdx * lineStep}
+                        className="font-mono"
+                        fontSize="8.4"
+                        fontWeight="700"
+                        fill="#1E293B"
+                      >
+                        {displayLine}
+                      </text>
+                    );
+                  })}
+                </g>
+              );
+            })}
+
+            {/* RIGHT PANEL: DATUM KPI CARDS */}
+            <g>
+              {[
+                { label: 'KELLY BUSHING (KB)', value: `${computed.header.kbFt} ft`, x: 456, w: 146, accent: '#0F172A' },
+                { label: 'GROUND LEVEL (GL)', value: `${computed.header.glFt} ft`, x: 612, w: 146, accent: '#0F172A' },
+                { label: 'RKB (KB − GL)', value: `${computed.header.rkbFt} ft`, x: 768, w: 146, accent: '#0F172A' },
+                { label: 'END OF STRING', value: `${computed.eotFt.toLocaleString(undefined, { maximumFractionDigits: 2 })} ft MD`, x: 924, w: 152, accent: '#1D4ED8' },
+              ].map((cell) => (
+                <g key={cell.label}>
+                  <rect x={cell.x} y="168" width={cell.w} height="58" rx="4" fill="#F8FAFC" stroke="#94A3B8" strokeWidth="1.2" />
+                  <text x={cell.x + 11} y="188" className="font-mono" fontSize="9.8" fontWeight="800" fill="#334155">
+                    {cell.label}
+                  </text>
+                  <text x={cell.x + 11} y="214" className="font-mono" fontSize="15.5" fontWeight="800" fill={cell.accent}>
+                    {cell.value}
+                  </text>
+                </g>
+              ))}
+            </g>
+
+            {/* TABLE 1: TUBING & ARTIFICIAL LIFT STRING */}
+            <g>
+              <text x="456" y="262" className="font-display" fontSize="14.5" fontWeight="800" fill="#0F172A">
+                {computed.labels.tubingTableTitle} ({computed.activeLiftType})
+              </text>
+              <rect x="456" y={tbgTableTop} width="620" height="36" fill="#0F172A" />
+              {[
+                { label: 'Item', x: 476, anchor: 'middle' as const },
+                { label: 'Jts', x: 511, anchor: 'middle' as const },
+                { label: 'Component Description', x: 534, anchor: 'start' as const },
+                { label: 'Min ID', x: 806, anchor: 'end' as const },
+                { label: 'Drift', x: 862, anchor: 'end' as const },
+                { label: 'Max OD', x: 920, anchor: 'end' as const },
+                { label: 'Len (ft)', x: 988, anchor: 'end' as const },
+                { label: 'Top (MD)', x: 1066, anchor: 'end' as const },
+              ].map((col) => (
+                <text key={col.label} x={col.x} y={tbgTableTop + 23} textAnchor={col.anchor} className="font-sans" fontSize="10.8" fontWeight="800" fill="#FFFFFF">
+                  {col.label}
+                </text>
+              ))}
+
+              {computed.tubing.map((row, idx) => {
+                const rowY = tbgTableTop + 36 + idx * tbgRowH;
+                const active = hoveredId === row.id;
+                const driftDisplay = resolveToolDriftIdIn(row);
+                const fill = active
+                  ? '#DBEAFE'
+                  : row.kind === 'psn'
+                  ? '#FEF9C3'
+                  : row.kind === 'esp' || row.kind === 'srp' || row.kind === 'pcp'
+                  ? '#EFF6FF'
+                  : idx % 2 === 0
+                  ? '#FFFFFF'
+                  : '#F8FAFC';
+
+                return (
+                  <g
+                    key={row.id}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setHoveredId(row.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={() => handleSelectSketchElement('tubing', row.id)}
+                  >
+                    <rect x="456" y={rowY} width="620" height={tbgRowH} fill={fill} stroke="#94A3B8" strokeWidth="0.85" />
+                    <rect x="461" y={rowY + 4} width="30" height={tbgRowH - 8} rx="2.5" fill={`#${row.colorHex}`} />
+                    <text x="476" y={rowY + tbgRowH * 0.65} textAnchor="middle" className="font-mono" fontSize="10.8" fontWeight="800" fill="#FFFFFF">
+                      {row.itemNo}
+                    </text>
+                    <text x="511" y={rowY + tbgRowH * 0.65} textAnchor="middle" className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
+                      {row.joints}
+                    </text>
+                    {(() => {
+                      const descFull =
+                        row.description +
+                        (row.kind === 'ssd' ? ` (${row.valveState === 'open' ? 'Open' : 'Closed'})` : '');
+                      const descFontSize =
+                        descFull.length > 48 ? 8.1 : descFull.length > 36 ? 9.3 : 11;
+                      const descDisplay = descFull.length > 62 ? `${descFull.slice(0, 61)}…` : descFull;
+                      return (
+                        <text
+                          x="534"
+                          y={rowY + tbgRowH * 0.65}
+                          className="font-sans"
+                          fontSize={descFontSize}
+                          fontWeight={row.kind !== 'tubing' && row.kind !== 'datum' ? '800' : '700'}
+                          fill="#0F172A"
+                        >
+                          {descDisplay}
+                        </text>
+                      );
+                    })()}
+                    <text x="806" y={rowY + tbgRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11" fontWeight="700" fill="#1E293B">
+                      {row.minId}
+                    </text>
+                    <text x="862" y={rowY + tbgRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11" fontWeight="800" fill={driftDisplay !== '—' ? '#92400E' : '#94A3B8'}>
+                      {driftDisplay}
+                    </text>
+                    <text x="920" y={rowY + tbgRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
+                      {row.maxOd}
+                    </text>
+                    <text x="988" y={rowY + tbgRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11.2" fontWeight="800" fill={row.kind === 'esp' && computed.espLengthAutoLinked ? '#1D4ED8' : '#0F172A'}>
+                      {row.lengthFt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </text>
+                    <text x="1066" y={rowY + tbgRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11.2" fontWeight="800" fill="#0F172A">
+                      {row.topDepthFt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </text>
+                  </g>
+                );
+              })}
+
+              <rect x="456" y={eotFooterY} width="620" height="32" fill="#E2E8F0" stroke="#0F172A" strokeWidth="1.2" />
+              <text x="548" y={eotFooterY + 21} className="font-display" fontSize="12.2" fontWeight="800" fill="#0F172A">
+                {computed.labels.eotFooterLabel}
+              </text>
+              <text x="1066" y={eotFooterY + 21} textAnchor="end" className="font-mono" fontSize="13.5" fontWeight="800" fill="#1D4ED8">
+                {computed.eotFt.toLocaleString(undefined, { maximumFractionDigits: 2 })}&apos; MD
+              </text>
+            </g>
+
+            {/* TABLE 2: CASING ARCHITECTURE */}
+            <g>
+              <text x="456" y={csgTitleY} className="font-display" fontSize="14.5" fontWeight="800" fill="#0F172A">
+                {computed.labels.casingTableTitle}
+              </text>
+              <rect x="456" y={csgHeaderY} width="620" height="32" fill="#1E293B" />
+              {[
+                { label: 'Size (in)', x: 506, anchor: 'middle' as const },
+                { label: 'Wt (ppf)', x: 606, anchor: 'middle' as const },
+                { label: 'Grade', x: 706, anchor: 'middle' as const },
+                { label: 'Shoe Depth (MD)', x: 846, anchor: 'end' as const },
+                { label: 'Top', x: 944, anchor: 'middle' as const },
+                { label: 'Drift ID', x: 1064, anchor: 'end' as const },
+              ].map((col) => (
+                <text key={col.label} x={col.x} y={csgHeaderY + 21} textAnchor={col.anchor} className="font-sans" fontSize="11.2" fontWeight="800" fill="#FFFFFF">
+                  {col.label}
+                </text>
+              ))}
+
+              {totalCasingRows === 0 ? (
+                <g>
+                  <rect x="456" y={csgHeaderY + 32} width="620" height={csgRowH} fill="#F8FAFC" stroke="#94A3B8" strokeWidth="0.85" />
+                  <text x="766" y={csgHeaderY + 32 + 20} textAnchor="middle" className="font-sans" fontSize="11.5" fontWeight="600" fill="#64748B">
+                    No casing strings added yet — add casings from the Well &amp; Casing editor
+                  </text>
+                </g>
+              ) : (
+                <>
+                  {computed.casings.map((csg, idx) => {
+                    const rowY = csgHeaderY + 32 + idx * csgRowH;
+                    const active = hoveredId === csg.id;
+                    return (
+                      <g
+                        key={csg.id}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setHoveredId(csg.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                        onClick={() => handleSelectSketchElement('casing', csg.id)}
+                      >
+                        <rect x="456" y={rowY} width="620" height={csgRowH} fill={active ? '#DBEAFE' : idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC'} stroke="#94A3B8" strokeWidth="0.85" />
+                        <rect x="468" y={rowY + 4} width="76" height={csgRowH - 8} rx="2.5" fill={`#${csg.colorHex}`} />
+                        <text x="506" y={rowY + 20.5} textAnchor="middle" className="font-mono" fontSize="11.5" fontWeight="800" fill="#FFFFFF">
+                          {csg.size}
+                        </text>
+                        <text x="606" y={rowY + 20.5} textAnchor="middle" className="font-mono" fontSize="12" fontWeight="700" fill="#0F172A">
+                          {csg.weightPpf}
+                        </text>
+                        <text x="706" y={rowY + 20.5} textAnchor="middle" className="font-mono" fontSize="12" fontWeight="800" fill="#0F172A">
+                          {csg.grade}
+                        </text>
+                        <text x="846" y={rowY + 20.5} textAnchor="end" className="font-mono" fontSize="12" fontWeight="800" fill="#0F172A">
+                          {csg.shoeDepthFt.toLocaleString()}&apos;
+                        </text>
+                        <text x="944" y={rowY + 20.5} textAnchor="middle" className="font-sans" fontSize="11" fontWeight="700" fill={getCasingRunInfo(csg).isLiner ? '#1D4ED8' : '#1E293B'}>
+                          {getCasingRunInfo(csg).displayTop}
+                        </text>
+                        <text x="1064" y={rowY + 20.5} textAnchor="end" className="font-mono" fontSize="11.5" fontWeight="700" fill="#1E293B">
+                          {csg.driftIdIn || '—'}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {sidetrackCasings.map((csg, stIdx) => {
+                    const rowIdx = computed.casings.length + stIdx;
+                    const rowY = csgHeaderY + 32 + rowIdx * csgRowH;
+                    const stTag = activeSidetrack?.label || 'ST-1';
+                    return (
+                      <g key={`tbl-st-${csg.id}`}>
+                        <rect x="456" y={rowY} width="620" height={csgRowH} fill="#F0FDFA" stroke="#5EEAD4" strokeWidth="0.9" />
+                        <rect x="468" y={rowY + 3} width="76" height={csgRowH - 6} rx="2.5" fill={`#${csg.colorHex}`} />
+                        <text x="506" y={rowY + 14.5} textAnchor="middle" className="font-mono" fontSize="9.8" fontWeight="800" fill="#FFFFFF">
+                          {csg.size}
+                        </text>
+                        <text x="506" y={rowY + 24.2} textAnchor="middle" className="font-mono" fontSize="7.4" fontWeight="800" fill="#CCFBF1">
+                          [{stTag}]
+                        </text>
+                        <text x="606" y={rowY + 20.5} textAnchor="middle" className="font-mono" fontSize="12" fontWeight="700" fill="#0F172A">
+                          {csg.weightPpf}
+                        </text>
+                        <text x="706" y={rowY + 20.5} textAnchor="middle" className="font-mono" fontSize="12" fontWeight="800" fill="#0F172A">
+                          {csg.grade}
+                        </text>
+                        <text x="846" y={rowY + 20.5} textAnchor="end" className="font-mono" fontSize="12" fontWeight="800" fill="#0F766E">
+                          {csg.shoeDepthFt.toLocaleString()}&apos;
+                        </text>
+                        <text x="944" y={rowY + 20.5} textAnchor="middle" className="font-sans" fontSize="10.8" fontWeight="700" fill="#0F766E">
+                          {getCasingRunInfo(csg).displayTop}
+                        </text>
+                        <text x="1064" y={rowY + 20.5} textAnchor="end" className="font-mono" fontSize="11.5" fontWeight="700" fill="#1E293B">
+                          {csg.driftIdIn || '—'}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </>
+              )}
+            </g>
+
+            {/* TABLE 3: PERFORATION INTERVALS (Green = Producing, Gray = Isolated, Amber = Proposed) */}
+            <g>
+              <text x="456" y={perfTitleY} className="font-display" fontSize="14.5" fontWeight="800" fill="#14532D">
+                {computed.labels.perfTableTitle}
+              </text>
+              <rect x="456" y={perfHeaderY} width="620" height="32" fill="#14532D" />
+              {[
+                { label: 'ID', x: 486, anchor: 'middle' as const },
+                { label: 'Formation / Zone', x: 524, anchor: 'start' as const },
+                { label: 'From (MD)', x: 760, anchor: 'end' as const },
+                { label: 'To (MD)', x: 856, anchor: 'end' as const },
+                { label: 'Net (ft)', x: 952, anchor: 'end' as const },
+                { label: 'Status', x: 1064, anchor: 'end' as const },
+              ].map((col) => (
+                <text key={col.label} x={col.x} y={perfHeaderY + 21} textAnchor={col.anchor} className="font-sans" fontSize="11.2" fontWeight="800" fill="#FFFFFF">
+                  {col.label}
+                </text>
+              ))}
+
+              {(() => {
+                const perfTblDisp = buildPerfDisplayGroups(computed.perforations, computed.barriers);
+                return (
+                  <>
+                    {computed.perforations.map((perf, idx) => {
+                      const pal = getPerfStatusPalette(perf.status);
+                      const rowY = perfHeaderY + 32 + idx * perfRowH;
+                      const active = hoveredId === perf.id || selectedElement?.id === perf.id;
+                      return (
+                        <g
+                          key={perf.id}
+                          className="cursor-pointer"
+                          onMouseEnter={() => setHoveredId(perf.id)}
+                          onMouseLeave={() => setHoveredId(null)}
+                          onClick={() => handleSelectSketchElement('perf', perf.id)}
+                        >
+                          <rect
+                            x="512"
+                            y={rowY}
+                            width="454"
+                            height={perfRowH}
+                            fill={active ? '#DBEAFE' : `#${pal.bandFillHex}`}
+                            stroke={`#${pal.primaryHex}`}
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x="524"
+                            y={rowY + perfRowH * 0.65}
+                            className="font-display"
+                            fontSize="12.2"
+                            fontWeight="800"
+                            fill={`#${pal.darkTextHex}`}
+                          >
+                            {isItemOnSidetrack(perf.branch, activeSidetrack)
+                              ? `[${activeSidetrack?.label || 'ST-1'}] ${perf.zone}`
+                              : perf.zone}
+                          </text>
+                          <text x="760" y={rowY + perfRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11.8" fontWeight="800" fill={`#${pal.darkTextHex}`}>
+                            {perf.fromFt.toLocaleString()}&apos;
+                          </text>
+                          <text x="856" y={rowY + perfRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11.8" fontWeight="800" fill={`#${pal.darkTextHex}`}>
+                            {perf.toFt.toLocaleString()}&apos;
+                          </text>
+                          <text x="952" y={rowY + perfRowH * 0.65} textAnchor="end" className="font-mono" fontSize="11.8" fontWeight="800" fill={`#${pal.primaryHex}`}>
+                            {perf.intervalFt} ft
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {/* Vertically merged Zone ID cells (A, B, C, D, E) */}
+                    {perfTblDisp.rowMeta.map((rm, idx) => {
+                      if (!rm.zoneGroupStart) return null;
+                      const perf = computed.perforations[idx];
+                      const pal = getPerfStatusPalette(perf.status);
+                      const cellY = perfHeaderY + 32 + idx * perfRowH;
+                      const cellH = rm.zoneGroupSpan * perfRowH;
+                      return (
+                        <g key={`tid-${idx}`}>
+                          <rect
+                            x="456"
+                            y={cellY}
+                            width="56"
+                            height={cellH}
+                            fill={`#${pal.primaryHex}`}
+                            stroke="#FFFFFF"
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x="484"
+                            y={cellY + cellH / 2 + 4.5}
+                            textAnchor="middle"
+                            className="font-mono"
+                            fontSize="12.5"
+                            fontWeight="800"
+                            fill="#FFFFFF"
+                          >
+                            {rm.displayCode}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {/* Vertically merged Status cells (e.g. Producing | Isolated by BP) */}
+                    {perfTblDisp.rowMeta.map((rm, idx) => {
+                      if (!rm.statusGroupStart) return null;
+                      const perf = computed.perforations[idx];
+                      const pal = getPerfStatusPalette(perf.status);
+                      const cellY = perfHeaderY + 32 + idx * perfRowH;
+                      const cellH = rm.statusGroupSpan * perfRowH;
+                      return (
+                        <g key={`tst-${idx}`}>
+                          <rect
+                            x="966"
+                            y={cellY}
+                            width="110"
+                            height={cellH}
+                            fill={`#${pal.bandFillHex}`}
+                            stroke={`#${pal.primaryHex}`}
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x="1021"
+                            y={cellY + cellH / 2 + 4}
+                            textAnchor="middle"
+                            className="font-sans"
+                            fontSize="11.2"
+                            fontWeight="800"
+                            fill={`#${pal.primaryHex}`}
+                          >
+                            {rm.displayStatus}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </>
+                );
+              })()}
+            </g>
+
+            {/* TABLE 4: DOWNHOLE BARRIERS & PLUGS (Rendered when plugs exist) */}
+            {hasBarriers && (
+              <g>
+                <text x="456" y={barTitleY} className="font-display" fontSize="14.5" fontWeight="800" fill="#0F172A">
+                  {computed.labels.barrierTableTitle}
+                </text>
+                <rect x="456" y={barHeaderY} width="620" height="30" fill="#334155" />
+                {[
+                  { label: 'Barrier / Plug', x: 468, anchor: 'start' as const },
+                  { label: 'Top (MD)', x: 775, anchor: 'end' as const },
+                  { label: 'Bottom (MD)', x: 865, anchor: 'end' as const },
+                  { label: 'Notes', x: 882, anchor: 'start' as const },
+                ].map((col) => (
+                  <text key={col.label} x={col.x} y={barHeaderY + 20} textAnchor={col.anchor} className="font-sans" fontSize="11.2" fontWeight="800" fill="#FFFFFF">
+                    {col.label}
+                  </text>
+                ))}
+
+                {computed.barriers.map((bar, idx) => {
+                  const rowY = barHeaderY + 30 + idx * barRowH;
+                  return (
+                    <g
+                      key={bar.id}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredId(bar.id)}
+                      onMouseLeave={() => setHoveredId(null)}
+                      onClick={() => handleSelectSketchElement('barrier', bar.id)}
+                    >
+                      <rect x="456" y={rowY} width="620" height={barRowH} fill={idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC'} stroke="#94A3B8" strokeWidth="0.85" />
+                      <text x="468" y={rowY + 19.5} className="font-sans" fontSize="11.6" fontWeight="800" fill="#0F172A">
+                        {(isItemOnSidetrack(bar.branch, activeSidetrack)
+                          ? `[${activeSidetrack?.label || 'ST-1'}] ${bar.label}`
+                          : bar.label
+                        ).slice(0, 34)}
+                      </text>
+                      <text x="775" y={rowY + 19.5} textAnchor="end" className="font-mono" fontSize="11.6" fontWeight="800" fill="#0F172A">
+                        {bar.topDepthFt.toLocaleString()}&apos;
+                      </text>
+                      <text x="865" y={rowY + 19.5} textAnchor="end" className="font-mono" fontSize="11.6" fontWeight="700" fill="#1E293B">
+                        {bar.bottomDepthFt > bar.topDepthFt ? `${bar.bottomDepthFt.toLocaleString()}'` : ''}
+                      </text>
+                      <text x="882" y={rowY + 19.5} className="font-sans" fontSize="10.6" fontWeight="700" fill="#334155">
+                        {bar.notes.slice(0, 31)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+
+            {/* WBS DESIGN EXECUTIVE ESP / PUMP SPECIFICATIONS TABLE */}
+            {hasPumpSpecs && (() => {
+              const hdrHex = (computed.pumpSpecs.headerBgHex || '0F172A').replace('#', '');
+              const isLightHdr =
+                hdrHex.toUpperCase() === 'FEF08A' ||
+                hdrHex.toUpperCase() === 'FFFF00' ||
+                hdrHex.toUpperCase() === 'FDE047' ||
+                hdrHex.toUpperCase() === 'E2E8F0';
+              const hdrTextFill = isLightHdr ? '#0F172A' : '#FFFFFF';
+              const totY =
+                psBoxY + psHeaderH + psColH + computed.pumpSpecs.rows.length * psRowH;
+
+              return (
+                <g>
+                  {/* Full-width 620px Executive Header Bar matching Tables 1–4 */}
+                  <rect
+                    x="456"
+                    y={psBoxY}
+                    width="620"
+                    height={psHeaderH}
+                    rx="3"
+                    fill={`#${hdrHex}`}
+                  />
+                  <rect
+                    x="456"
+                    y={psBoxY + psHeaderH - 4}
+                    width="620"
+                    height="4"
+                    fill={`#${hdrHex}`}
+                  />
+                  <text
+                    x="468"
+                    y={psBoxY + 20.5}
+                    className="font-display"
+                    fontSize="11.6"
+                    fontWeight="800"
+                    fill={hdrTextFill}
+                  >
+                    {computed.pumpSpecs.title.length > 58
+                      ? `${computed.pumpSpecs.title.slice(0, 57)}…`
+                      : computed.pumpSpecs.title}
+                  </text>
+
+                  {/* Crisp Penetrator / Surface Equipment Badge Pill on Right */}
+                  {computed.pumpSpecs.sideNote && (
+                    <g>
+                      <rect
+                        x="882"
+                        y={psBoxY + 5.5}
+                        width="186"
+                        height="21"
+                        rx="10.5"
+                        fill={isLightHdr ? '#0F172A' : '#10B981'}
+                        fillOpacity={isLightHdr ? 0.92 : 0.25}
+                        stroke={isLightHdr ? '#0F172A' : '#34D399'}
+                        strokeWidth="1"
+                      />
+                      <text
+                        x="975"
+                        y={psBoxY + 19.2}
+                        textAnchor="middle"
+                        className="font-mono"
+                        fontSize="9.2"
+                        fontWeight="800"
+                        fill={isLightHdr ? '#FFFFFF' : '#A7F3D0'}
+                      >
+                        {computed.pumpSpecs.sideNote.length > 28
+                          ? `${computed.pumpSpecs.sideNote.slice(0, 27)}…`
+                          : computed.pumpSpecs.sideNote}
+                      </text>
+                    </g>
+                  )}
+
+                  {/* Column Sub-Header Row: # | Component Specification | [Qty × Std] | L (ft) | Status */}
+                  {(() => {
+                    const showRodQtyCol =
+                      computed.pumpSpecsLiftMode === 'srp' ||
+                      computed.pumpSpecsLiftMode === 'pcp' ||
+                      computed.pumpSpecs.rows.some(
+                        (r) => (r.qty !== undefined && r.qty > 1) || r.unitLengthFt !== undefined
+                      );
+                    const maxItemChars = showRodQtyCol ? 47 : 60;
+                    const rodTotalCount = computed.pumpSpecsSrp?.totalRodQty ?? 0;
+
+                    return (
+                      <>
+                        <rect
+                          x="456"
+                          y={psBoxY + psHeaderH}
+                          width="620"
+                          height={psColH}
+                          fill="#1E293B"
+                        />
+                        <text
+                          x="474"
+                          y={psBoxY + psHeaderH + 16.5}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize="10.5"
+                          fontWeight="800"
+                          fill="#E2E8F0"
+                        >
+                          Item
+                        </text>
+                        <text
+                          x="496"
+                          y={psBoxY + psHeaderH + 16.5}
+                          className="font-sans"
+                          fontSize="10.8"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                        >
+                          Component Specification (Top to Bottom)
+                        </text>
+                        {showRodQtyCol && (
+                          <text
+                            x="912"
+                            y={psBoxY + psHeaderH + 16.5}
+                            textAnchor="end"
+                            className="font-mono"
+                            fontSize="10.4"
+                            fontWeight="800"
+                            fill="#DDD6FE"
+                          >
+                            Qty × Std
+                          </text>
+                        )}
+                        <text
+                          x="992"
+                          y={psBoxY + psHeaderH + 16.5}
+                          textAnchor="end"
+                          className="font-mono"
+                          fontSize="10.8"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                        >
+                          Length (ft)
+                        </text>
+                        <text
+                          x="1064"
+                          y={psBoxY + psHeaderH + 16.5}
+                          textAnchor="end"
+                          className="font-sans"
+                          fontSize="10.8"
+                          fontWeight="800"
+                          fill="#E2E8F0"
+                        >
+                          Status
+                        </text>
+
+                        {/* Spec Rows */}
+                        {computed.pumpSpecs.rows.map((row, idx) => {
+                          const ry = psBoxY + psHeaderH + psColH + idx * psRowH;
+                          const hl = (row.highlightHex || '').replace('#', '').toUpperCase();
+                          const isHighlighted = Boolean(hl);
+                          const rowBg = isHighlighted
+                            ? hl === '92D050'
+                              ? '#ECFDF5'
+                              : `#${hl}`
+                            : idx % 2 === 0
+                            ? '#FFFFFF'
+                            : '#F8FAFC';
+                          const rowStd =
+                            row.unitLengthFt && row.unitLengthFt > 0
+                              ? row.unitLengthFt
+                              : inferStandardRodLengthFt(row.item, row.lengthFt);
+                          const rowQty = row.qty && row.qty > 0 ? row.qty : 1;
+                          const qtyLabel =
+                            rowQty > 1
+                              ? `${rowQty} × ${rowStd}'`
+                              : row.unitLengthFt
+                              ? `1 × ${rowStd}'`
+                              : '1';
+
+                          return (
+                            <g key={row.id}>
+                              <rect
+                                x="456"
+                                y={ry}
+                                width="620"
+                                height={psRowH}
+                                fill={rowBg}
+                                stroke="#94A3B8"
+                                strokeWidth="0.8"
+                              />
+                              {isHighlighted && (
+                                <rect
+                                  x="456"
+                                  y={ry}
+                                  width="4"
+                                  height={psRowH}
+                                  fill="#059669"
+                                />
+                              )}
+                              <text
+                                x="474"
+                                y={ry + 16}
+                                textAnchor="middle"
+                                className="font-mono"
+                                fontSize="10.5"
+                                fontWeight="800"
+                                fill="#334155"
+                              >
+                                {idx + 1}
+                              </text>
+                              <text
+                                x="496"
+                                y={ry + 16}
+                                className="font-sans"
+                                fontSize="10.8"
+                                fontWeight={isHighlighted ? '800' : '700'}
+                                fill={isHighlighted ? '#064E3B' : '#0F172A'}
+                              >
+                                {row.item.length > maxItemChars
+                                  ? `${row.item.slice(0, maxItemChars - 1)}…`
+                                  : row.item}
+                              </text>
+                              {showRodQtyCol && (
+                                <text
+                                  x="912"
+                                  y={ry + 16}
+                                  textAnchor="end"
+                                  className="font-mono"
+                                  fontSize="10.2"
+                                  fontWeight={rowQty > 1 ? '800' : '700'}
+                                  fill={rowQty > 1 ? '#5B21B6' : '#64748B'}
+                                >
+                                  {qtyLabel}
+                                </text>
+                              )}
+                              <text
+                                x="992"
+                                y={ry + 16}
+                                textAnchor="end"
+                                className="font-mono"
+                                fontSize="11"
+                                fontWeight="800"
+                                fill={isHighlighted ? '#047857' : '#0F172A'}
+                              >
+                                {row.lengthFt.toFixed(2)}
+                              </text>
+                              {row.tag ? (
+                                <g>
+                                  <rect
+                                    x="1008"
+                                    y={ry + 4}
+                                    width="60"
+                                    height="16"
+                                    rx="8"
+                                    fill="#D1FAE5"
+                                    stroke="#059669"
+                                    strokeWidth="0.9"
+                                  />
+                                  <text
+                                    x="1038"
+                                    y={ry + 15}
+                                    textAnchor="middle"
+                                    className="font-mono"
+                                    fontSize="9.2"
+                                    fontWeight="800"
+                                    fill="#065F46"
+                                  >
+                                    {row.tag.slice(0, 9)}
+                                  </text>
+                                </g>
+                              ) : (
+                                <text
+                                  x="1064"
+                                  y={ry + 16}
+                                  textAnchor="end"
+                                  className="font-mono"
+                                  fontSize="10"
+                                  fontWeight="700"
+                                  fill="#64748B"
+                                >
+                                  —
+                                </text>
+                              )}
+                            </g>
+                          );
+                        })}
+
+                        {/* Executive Total Footer Row */}
+                        <rect
+                          x="456"
+                          y={totY}
+                          width="620"
+                          height={psFooterH}
+                          fill="#E2E8F0"
+                          stroke="#0F172A"
+                          strokeWidth="1.2"
+                        />
+                        <text
+                          x="496"
+                          y={totY + 19.5}
+                          className="font-display"
+                          fontSize="12"
+                          fontWeight="800"
+                          fill="#0F172A"
+                        >
+                          Total Pump Assembly Length
+                        </text>
+                        {showRodQtyCol && rodTotalCount > 0 && (
+                          <text
+                            x="912"
+                            y={totY + 19.5}
+                            textAnchor="end"
+                            className="font-mono"
+                            fontSize="11"
+                            fontWeight="800"
+                            fill="#5B21B6"
+                          >
+                            {rodTotalCount.toLocaleString()} rods
+                          </text>
+                        )}
+                        <text
+                          x="992"
+                          y={totY + 19.5}
+                          textAnchor="end"
+                          className="font-mono"
+                          fontSize="12.8"
+                          fontWeight="800"
+                          fill="#1D4ED8"
+                        >
+                          {computed.pumpSpecsTotalFt.toFixed(2)} ft
+                        </text>
+                      </>
+                    );
+                  })()}
+                </g>
+              );
+            })()}
+
+            {/* PACKER & ANCHOR SET / RELEASE SPECIFICATIONS (Executive Dark-Slate Table matching Tables 1–5) */}
+            {hasPackerSpecsInSvg && (
+              <g>
+                {/* Full-width 620px Executive Dark-Slate Header Bar */}
+                <rect
+                  x="456"
+                  y={pkBoxY}
+                  width="620"
+                  height={pkHeaderH}
+                  rx="3"
+                  fill="#0F172A"
+                />
+                <rect
+                  x="456"
+                  y={pkBoxY + pkHeaderH - 4}
+                  width="620"
+                  height="4"
+                  fill="#0F172A"
+                />
+                <text
+                  x="468"
+                  y={pkBoxY + 19.5}
+                  className="font-display"
+                  fontSize="11.5"
+                  fontWeight="800"
+                  fill="#FFFFFF"
+                >
+                  Packer &amp; Anchor Set / Release Specifications
+                </text>
+                <text
+                  x="1064"
+                  y={pkBoxY + 19.2}
+                  textAnchor="end"
+                  className="font-mono"
+                  fontSize="9.4"
+                  fontWeight="700"
+                  fill="#A7F3D0"
+                >
+                  {packerSpecRows.length === 1
+                    ? `${packerSpecRows[0].info.apiSpec} · ${packerSpecRows[0].info.validationGrade}`
+                    : `${packerSpecRows.length} Packers · API 11D1`}
+                </text>
+
+                {(() => {
+                  let cy = pkBoxY + pkHeaderH;
+                  const trunc = (s: string, maxLen: number) =>
+                    s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+                  return packerSpecRows.map(({ row, info }, pIdx) => {
+                    const cardTop = cy;
+                    const cardH = pkCardHeights[pIdx];
+                    cy += cardH;
+                    const isLast = pIdx === packerSpecRows.length - 1;
+                    const metaTop = cardTop + 24;
+                    const colHdrTop = metaTop + 20;
+                    const rowsTop = colHdrTop + 22;
+                    const setRowTop = rowsTop + info.dimensionRows.length * 21;
+                    const relRowTop = setRowTop + 23;
+                    const ratingMeta = [
+                      info.diffPressurePsi ? `${info.diffPressurePsi.toLocaleString()} psi` : null,
+                      info.maxTempF ? `${info.maxTempF}°F` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+                    return (
+                      <g key={row.id}>
+                        {/* Packer Identity Bar (#1E293B matching Table 5 sub-header) */}
+                        <rect
+                          x="456"
+                          y={cardTop}
+                          width="620"
+                          height="24"
+                          fill="#1E293B"
+                          stroke="#0F172A"
+                          strokeWidth="0.8"
+                        />
+                        <text
+                          x="468"
+                          y={cardTop + 15.8}
+                          className="font-sans"
+                          fontSize="10.4"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                        >
+                          {trunc(info.specTitle, 74)}
+                        </text>
+                        <text
+                          x="1064"
+                          y={cardTop + 15.5}
+                          textAnchor="end"
+                          className="font-mono"
+                          fontSize="9.2"
+                          fontWeight="700"
+                          fill="#CBD5E1"
+                        >
+                          Top {row.topDepthFt.toLocaleString()}&apos; MD · Drift {info.driftIdIn}&quot;
+                        </text>
+
+                        {/* Vendor & Profile Metadata Strip */}
+                        <rect
+                          x="456"
+                          y={metaTop}
+                          width="620"
+                          height="20"
+                          fill="#F1F5F9"
+                          stroke="#CBD5E1"
+                          strokeWidth="0.8"
+                        />
+                        <text
+                          x="468"
+                          y={metaTop + 13.5}
+                          className="font-mono"
+                          fontSize="9.1"
+                          fontWeight="700"
+                          fill="#334155"
+                        >
+                          {trunc(`${info.vendor}  ·  ${info.code}  ·  ${info.profileLabel}`, 68)}
+                        </text>
+                        <text
+                          x="1064"
+                          y={metaTop + 13.5}
+                          textAnchor="end"
+                          className="font-mono"
+                          fontSize="9.1"
+                          fontWeight="700"
+                          fill="#475569"
+                        >
+                          {ratingMeta || `Len ${info.totalLengthFt.toFixed(2)} ft`}
+                        </text>
+
+                        {/* Column Sub-Header (#334155) */}
+                        <rect
+                          x="456"
+                          y={colHdrTop}
+                          width="620"
+                          height="22"
+                          fill="#334155"
+                          stroke="#1E293B"
+                          strokeWidth="0.8"
+                        />
+                        <text
+                          x="474"
+                          y={colHdrTop + 14.8}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize="10"
+                          fontWeight="800"
+                          fill="#E2E8F0"
+                        >
+                          #
+                        </text>
+                        <text
+                          x="498"
+                          y={colHdrTop + 14.8}
+                          className="font-sans"
+                          fontSize="10.2"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                        >
+                          Dimensional Parameter
+                        </text>
+                        <text
+                          x="1064"
+                          y={colHdrTop + 14.8}
+                          textAnchor="end"
+                          className="font-mono"
+                          fontSize="10.2"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                        >
+                          Dimension / Length
+                        </text>
+
+                        {/* 4 Structured Dimensional Zebra Rows */}
+                        {info.dimensionRows.map((dim, dIdx) => {
+                          const ry = rowsTop + dIdx * 21;
+                          const cleanLabel = dim.label.replace(/:$/, '').trim();
+                          return (
+                            <g key={dim.label}>
+                              <rect
+                                x="456"
+                                y={ry}
+                                width="620"
+                                height="21"
+                                fill={dIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC'}
+                                stroke="#CBD5E1"
+                                strokeWidth="0.8"
+                              />
+                              <line x1="490" y1={ry} x2="490" y2={ry + 21} stroke="#E2E8F0" strokeWidth="0.8" />
+                              <line x1="900" y1={ry} x2="900" y2={ry + 21} stroke="#E2E8F0" strokeWidth="0.8" />
+                              <text
+                                x="474"
+                                y={ry + 14.2}
+                                textAnchor="middle"
+                                className="font-mono"
+                                fontSize="10"
+                                fontWeight="800"
+                                fill="#475569"
+                              >
+                                {dIdx + 1}
+                              </text>
+                              <text
+                                x="498"
+                                y={ry + 14.2}
+                                className="font-sans"
+                                fontSize="10.4"
+                                fontWeight="700"
+                                fill="#0F172A"
+                              >
+                                {cleanLabel}
+                              </text>
+                              <text
+                                x="1064"
+                                y={ry + 14.2}
+                                textAnchor="end"
+                                className="font-mono"
+                                fontSize="10.4"
+                                fontWeight="800"
+                                fill="#0F172A"
+                              >
+                                {dim.displayText}
+                              </text>
+                            </g>
+                          );
+                        })}
+
+                        {/* SETTING Procedure Row */}
+                        <rect
+                          x="456"
+                          y={setRowTop}
+                          width="620"
+                          height="23"
+                          fill="#ECFDF5"
+                          stroke="#94A3B8"
+                          strokeWidth="0.8"
+                        />
+                        <rect
+                          x="456"
+                          y={setRowTop}
+                          width="92"
+                          height="23"
+                          fill="#D1FAE5"
+                          stroke="#94A3B8"
+                          strokeWidth="0.8"
+                        />
+                        <text
+                          x="502"
+                          y={setRowTop + 15}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize="9.4"
+                          fontWeight="800"
+                          fill="#065F46"
+                        >
+                          SETTING
+                        </text>
+                        <text
+                          x="558"
+                          y={setRowTop + 15}
+                          className="font-sans"
+                          fontSize="9.8"
+                          fontWeight="800"
+                          fill="#0F172A"
+                        >
+                          {trunc(info.formattedSetLine, 84)}
+                        </text>
+
+                        {/* RELEASE Procedure Row */}
+                        <rect
+                          x="456"
+                          y={relRowTop}
+                          width="620"
+                          height="23"
+                          fill="#FFFBEB"
+                          stroke="#94A3B8"
+                          strokeWidth="0.8"
+                        />
+                        <rect
+                          x="456"
+                          y={relRowTop}
+                          width="92"
+                          height="23"
+                          fill="#FEF3C7"
+                          stroke="#94A3B8"
+                          strokeWidth="0.8"
+                        />
+                        <text
+                          x="502"
+                          y={relRowTop + 15}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize="9.4"
+                          fontWeight="800"
+                          fill="#92400E"
+                        >
+                          RELEASE
+                        </text>
+                        <text
+                          x="558"
+                          y={relRowTop + 15}
+                          className="font-sans"
+                          fontSize="9.8"
+                          fontWeight="800"
+                          fill="#0F172A"
+                        >
+                          {trunc(info.formattedReleaseLine, 84)}
+                        </text>
+
+                        {!isLast && (
+                          <line
+                            x1="456"
+                            y1={cy}
+                            x2="1076"
+                            y2={cy}
+                            stroke="#0F172A"
+                            strokeWidth="1.2"
+                          />
+                        )}
+                      </g>
+                    );
+                  });
+                })()}
+
+                {/* Crisp Executive Outer Frame */}
+                <rect
+                  x="456"
+                  y={pkBoxY}
+                  width="620"
+                  height={pkBoxH}
+                  fill="none"
+                  stroke="#0F172A"
+                  strokeWidth="1.2"
+                  rx="2"
+                />
+              </g>
+            )}
+
+            {/* ENGINEERING SIGN-OFF & REVISION STRIP (Rendered when populated) */}
+            {hasSignOff && (
+              <g>
+                <line x1="24" y1={footerLineY} x2={SVG_W - 24} y2={footerLineY} stroke="#0F172A" strokeWidth="1.4" />
+                <rect x="25" y={footerLineY + 1} width={SVG_W - 50} height={signOffH - 1} fill="#F8FAFC" />
+                {[
+                  { x: 25, w: 300, label: 'PREPARED BY', value: computed.header.preparedBy?.trim() || '—' },
+                  { x: 325, w: 300, label: 'REVIEWED BY', value: computed.header.reviewedBy?.trim() || '—' },
+                  { x: 625, w: 310, label: 'APPROVED BY', value: computed.header.approvedBy?.trim() || '—' },
+                  { x: 935, w: SVG_W - 25 - 935, label: 'REVISION', value: computed.header.revision?.trim() || 'Rev. 0' },
+                ].map((col, cIdx) => (
+                  <g key={col.label}>
+                    {cIdx > 0 && (
+                      <line
+                        x1={col.x}
+                        y1={footerLineY}
+                        x2={col.x}
+                        y2={bottomFooterY}
+                        stroke="#94A3B8"
+                        strokeWidth="1"
+                      />
+                    )}
+                    <text
+                      x={col.x + 12}
+                      y={footerLineY + 13}
+                      className="font-mono"
+                      fontSize="8.2"
+                      fontWeight="800"
+                      fill="#64748B"
+                    >
+                      {col.label}
+                    </text>
+                    <text
+                      x={col.x + 12}
+                      y={footerLineY + 28}
+                      className="font-sans"
+                      fontSize="11"
+                      fontWeight="800"
+                      fill="#0F172A"
+                    >
+                      {col.value.slice(0, 34)}
+                    </text>
+                  </g>
+                ))}
+              </g>
+            )}
+
+            {/* FOOTER */}
+            <line x1="24" y1={bottomFooterY} x2={SVG_W - 24} y2={bottomFooterY} stroke="#0F172A" strokeWidth="1.5" />
+            <rect x="25" y={bottomFooterY + 1} width={SVG_W - 50} height="27" fill="#E2E8F0" />
+            <text x="40" y={bottomFooterY + 19} className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
+              {computed.header.company.toUpperCase()} · {computed.header.field.toUpperCase()} FIELD · WELL {computed.header.well} · RIG {computed.header.rig}
+              {computed.header.revision?.trim() ? ` · ${computed.header.revision.trim().toUpperCase()}` : ''}
+            </text>
+              </svg>
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
+    </div>
+  );
+};

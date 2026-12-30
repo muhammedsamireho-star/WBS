@@ -1,0 +1,418 @@
+import { ComputedCompletionModel } from '../types/completionState';
+import { resolveToolDriftIdIn } from '../data/oilfieldCatalog';
+import { ComputedTrajectory, sampleTrajectoryAtMd } from './directionalSurvey';
+
+export type IntegrityVerdict = 'PASS' | 'WARN' | 'FAIL';
+
+export interface TubularMechanicalRating {
+  label: string;
+  odIn: number;
+  idIn: number;
+  wallIn: number;
+  grade: string;
+  yieldStrengthPsi: number;
+  burstPsi: number;
+  collapsePsi: number;
+  collapseRegime: 'Yield' | 'Plastic' | 'Transition' | 'Elastic';
+  bodyYieldKips: number;
+}
+
+export interface IntegrityCheckItem {
+  id: string;
+  title: string;
+  valueText: string;
+  thresholdText: string;
+  verdict: IntegrityVerdict;
+  detail: string;
+}
+
+export interface ApiEngineeringReport {
+  overallVerdict: IntegrityVerdict;
+  tubingRating: TubularMechanicalRating | null;
+  prodCasingRating: TubularMechanicalRating | null;
+  stringAirWeightKips: number;
+  buoyedWeightKips: number;
+  driftClearanceIn: number | null;
+  maxToolOdIn: number | null;
+  prodCasingDriftIn: number | null;
+  minStringDriftIn: number | null;
+  minStringDriftTool: string | null;
+  maxWellDls: number;
+  maxWellDlsMdFt: number;
+  liftZoneDls: number | null;
+  liftZoneName: string | null;
+  packerZoneDls: number | null;
+  checks: IntegrityCheckItem[];
+}
+
+/**
+ * API 5CT Minimum Yield Strength (Yp, psi) by steel grade.
+ */
+export function getApiGradeYieldPsi(gradeRaw: string): number {
+  const g = String(gradeRaw || '').toUpperCase().replace(/\s+/g, '');
+  if (g.includes('Q125') || g.includes('Q-125')) return 125000;
+  if (g.includes('P110') || g.includes('P-110') || g.includes('110')) return 110000;
+  if (g.includes('T95') || g.includes('C95') || g.includes('95')) return 95000;
+  if (g.includes('C90') || g.includes('90')) return 90000;
+  if (g.includes('L80') || g.includes('N80') || g.includes('13CR') || g.includes('80')) return 80000;
+  if (g.includes('C75') || g.includes('75')) return 75000;
+  if (g.includes('X56')) return 56000;
+  if (g.includes('J55') || g.includes('K55') || g.includes('55')) return 55000;
+  if (g.includes('H40') || g.includes('40')) return 40000;
+  if (g.includes('INCONEL')) return 120000;
+  return 80000;
+}
+
+/**
+ * Parses fractional oilfield sizes like `9 5/8"`, `3-1/2"`, `7"`, `2-7/8"`.
+ */
+export function parseOilfieldSizeIn(raw: string): number {
+  const cleaned = String(raw || '')
+    .replace(/["'”″]/g, '')
+    .replace(/-/g, ' ')
+    .trim();
+  const match = cleaned.match(/(\d+)\s+(\d+)\/(\d+)/);
+  if (match) {
+    return parseFloat(match[1]) + parseFloat(match[2]) / parseFloat(match[3]);
+  }
+  const fracOnly = cleaned.match(/(\d+)\/(\d+)/);
+  if (fracOnly) {
+    return parseFloat(fracOnly[1]) / parseFloat(fracOnly[2]);
+  }
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+/**
+ * Estimates nominal wall thickness (in) from OD and linear weight (ppf) when ID is not provided.
+ * Uses steel cross-sectional area A = Weight / 3.40 lb/in2-ft.
+ */
+function estimateWallFromOdAndWeight(odIn: number, weightPpf: number): number {
+  if (!Number.isFinite(odIn) || !Number.isFinite(weightPpf) || odIn <= 0 || weightPpf <= 0) {
+    return 0.25;
+  }
+  const areaIn2 = weightPpf / 3.4;
+  const innerSq = Math.max(0.01, odIn * odIn - (4 * areaIn2) / Math.PI);
+  const idIn = Math.sqrt(innerSq);
+  return Math.max(0.08, (odIn - idIn) / 2);
+}
+
+/**
+ * Computes API 5CT / API TR 5C3 mechanical ratings:
+ * - Internal Yield Pressure (Burst) via Barlow with 0.875 wall tolerance factor
+ * - Four-Regime Collapse Resistance (Yield, Plastic, Transition, Elastic)
+ * - Pipe Body Axial Yield Strength (kips)
+ */
+export function computeApi5ctTubularRating(params: {
+  label: string;
+  odIn: number;
+  idIn?: number;
+  weightPpf?: number;
+  grade: string;
+}): TubularMechanicalRating | null {
+  const { label, odIn, grade } = params;
+  if (!Number.isFinite(odIn) || odIn <= 0.5) return null;
+
+  const Yp = getApiGradeYieldPsi(grade);
+  let wallIn =
+    params.idIn && Number.isFinite(params.idIn) && params.idIn > 0 && params.idIn < odIn
+      ? (odIn - params.idIn) / 2
+      : estimateWallFromOdAndWeight(odIn, params.weightPpf ?? 9.3);
+
+  wallIn = Math.max(0.08, Math.min(odIn * 0.35, wallIn));
+  const idIn = odIn - 2 * wallIn;
+  const dt = odIn / wallIn;
+
+  // 1. API 5CT Internal Yield Pressure (Burst) — Barlow with 12.5% API mill tolerance
+  const burstPsi = Math.round((0.875 * 2 * Yp * wallIn) / odIn);
+
+  // 2. API TR 5C3 Collapse Factors A, B, C, F, G
+  const A =
+    2.8762 +
+    0.10679e-5 * Yp +
+    0.21301e-10 * Yp * Yp -
+    0.53132e-16 * Yp * Yp * Yp;
+  const B = 0.026233 + 0.50609e-6 * Yp;
+  const C = -465.93 + 0.030867 * Yp - 0.10483e-7 * Yp * Yp + 0.36989e-13 * Yp * Yp * Yp;
+  const F =
+    (46.95e6 * Math.pow((3 * B / A) / (2 + B / A), 3)) /
+    (Yp * ((3 * B / A) / (2 + B / A) - B / A) * Math.pow(1 - (3 * B / A) / (2 + B / A), 2));
+  const G = (F * B) / A;
+
+  const dtYp = (Math.sqrt(Math.pow(A - 2, 2) + 8 * (B + C / Yp)) + (A - 2)) / (2 * (B + C / Yp));
+  const dtPt = (Yp * (A - F)) / (C + Yp * (B - G));
+  const dtTe = (2 + B / A) / (3 * B / A);
+
+  let collapsePsi: number;
+  let collapseRegime: TubularMechanicalRating['collapseRegime'];
+
+  if (dt <= dtYp) {
+    collapsePsi = 2 * Yp * ((dt - 1) / (dt * dt));
+    collapseRegime = 'Yield';
+  } else if (dt <= dtPt) {
+    collapsePsi = Yp * (A / dt - B) - C;
+    collapseRegime = 'Plastic';
+  } else if (dt <= dtTe) {
+    collapsePsi = Yp * (F / dt - G);
+    collapseRegime = 'Transition';
+  } else {
+    collapsePsi = 46.95e6 / (dt * Math.pow(dt - 1, 2));
+    collapseRegime = 'Elastic';
+  }
+
+  // 3. Pipe Body Yield Strength (kips)
+  const areaIn2 = (Math.PI / 4) * (odIn * odIn - idIn * idIn);
+  const bodyYieldKips = Math.round((areaIn2 * Yp) / 1000);
+
+  return {
+    label,
+    odIn: Number(odIn.toFixed(3)),
+    idIn: Number(idIn.toFixed(3)),
+    wallIn: Number(wallIn.toFixed(3)),
+    grade: grade || 'L-80',
+    yieldStrengthPsi: Yp,
+    burstPsi: Math.max(500, Math.round(burstPsi / 10) * 10),
+    collapsePsi: Math.max(300, Math.round(collapsePsi / 10) * 10),
+    collapseRegime,
+    bodyYieldKips,
+  };
+}
+
+function extractTubingSpecFromRow(description: string, minIdStr: string) {
+  const sizeMatch = description.match(/(\d+(?:-\d+\/\d+|\s+\d+\/\d+)?)\s*"/);
+  const odIn = sizeMatch ? parseOilfieldSizeIn(sizeMatch[1]) : 3.5;
+  const wtMatch = description.match(/(\d+(?:\.\d+)?)\s*(?:#|ppf|lb)/i);
+  const weightPpf = wtMatch ? parseFloat(wtMatch[1]) : 9.3;
+  const gradeMatch = description.match(/(Q-?125|P-?110|T-?95|C-?95|C-?90|L-?80|N-?80|13Cr(?:-80)?|J-?55|K-?55|H-?40)/i);
+  const grade = gradeMatch ? gradeMatch[1].toUpperCase() : 'L-80';
+  const idIn = parseFloat(minIdStr);
+  return {
+    odIn: Number.isFinite(odIn) ? odIn : 3.5,
+    idIn: Number.isFinite(idIn) ? idIn : undefined,
+    weightPpf,
+    grade,
+  };
+}
+
+/**
+ * Evaluates full live API 5CT/5C3 mechanical integrity, drift clearance, string weight,
+ * and directional dogleg / ESP bending envelopes for the active wellbore design.
+ */
+export function evaluateWellboreIntegrity(
+  computed: ComputedCompletionModel,
+  trajectory: ComputedTrajectory
+): ApiEngineeringReport {
+  const checks: IntegrityCheckItem[] = [];
+
+  // 1. Primary Production Tubing API 5CT Rating
+  const primaryTubing =
+    computed.tubing
+      .filter((t) => t.kind === 'tubing')
+      .sort((a, b) => b.lengthFt - a.lengthFt)[0] ?? null;
+
+  let tubingRating: TubularMechanicalRating | null = null;
+  if (primaryTubing) {
+    const parsed = extractTubingSpecFromRow(primaryTubing.description, primaryTubing.minId);
+    tubingRating = computeApi5ctTubularRating({
+      label: primaryTubing.description,
+      odIn: parsed.odIn,
+      idIn: parsed.idIn,
+      weightPpf: parsed.weightPpf,
+      grade: parsed.grade,
+    });
+  }
+
+  // 2. Production Casing API 5CT Rating
+  let prodCasingRating: TubularMechanicalRating | null = null;
+  if (computed.prodCasing) {
+    const odIn = parseOilfieldSizeIn(computed.prodCasing.size);
+    const drift = parseFloat(computed.prodCasing.driftIdIn);
+    const apiDriftAllowance = odIn >= 8.625 ? 0.156 : 0.125;
+    const estId = Number.isFinite(drift) ? drift + apiDriftAllowance : undefined;
+    prodCasingRating = computeApi5ctTubularRating({
+      label: `${computed.prodCasing.size} ${computed.prodCasing.weightPpf}# ${computed.prodCasing.grade}`,
+      odIn,
+      idIn: estId,
+      weightPpf: computed.prodCasing.weightPpf,
+      grade: computed.prodCasing.grade,
+    });
+  }
+
+  // 3. Tubing String Air & Buoyed Weight (assuming 8.9 ppg completion brine BF ≈ 0.864)
+  const stringAirWeightLbs = computed.tubing.reduce((sum, row) => {
+    if (row.kind === 'datum') return sum;
+    if (row.kind === 'tubing') {
+      const parsed = extractTubingSpecFromRow(row.description, row.minId);
+      return sum + row.lengthFt * parsed.weightPpf;
+    }
+    return sum + row.lengthFt * 14;
+  }, 0);
+  const stringAirWeightKips = Number((stringAirWeightLbs / 1000).toFixed(1));
+  const buoyedWeightKips = Number((stringAirWeightKips * 0.864).toFixed(1));
+
+  // Estimate reservoir/hydrostatic design pressure at EOT / PBTD for realistic safety factor check
+  const hydrostaticAtCsgShoePsi = Math.round(
+    0.052 * 9.5 * (computed.prodCasing?.shoeDepthFt ?? computed.header.tdTvdFt)
+  );
+  const designBurstLoadPsi = Math.round(Math.max(2500, hydrostaticAtCsgShoePsi * 0.85));
+
+  if (tubingRating) {
+    const sfBurst = tubingRating.burstPsi / Math.max(1, designBurstLoadPsi);
+    const sfTensile = tubingRating.bodyYieldKips / Math.max(1, stringAirWeightKips);
+    const burstVerdict: IntegrityVerdict = sfBurst >= 1.25 ? 'PASS' : sfBurst >= 1.05 ? 'WARN' : 'FAIL';
+    checks.push({
+      id: 'tbg-burst-collapse',
+      title: 'Tubing API 5CT Envelope',
+      valueText: `Burst ${tubingRating.burstPsi.toLocaleString()} · Collapse ${tubingRating.collapsePsi.toLocaleString()} psi`,
+      thresholdText: `SF ${sfBurst.toFixed(2)}× · Axial ${sfTensile.toFixed(1)}× (${tubingRating.grade})`,
+      verdict: burstVerdict,
+      detail: `${tubingRating.odIn}" OD × ${tubingRating.wallIn}" WT (${tubingRating.collapseRegime} collapse) · Body Yield ${tubingRating.bodyYieldKips} kips vs ${stringAirWeightKips} kips air wt`,
+    });
+  }
+
+  if (prodCasingRating) {
+    const sfCollapse = prodCasingRating.collapsePsi / Math.max(1, hydrostaticAtCsgShoePsi);
+    const csgVerdict: IntegrityVerdict =
+      sfCollapse >= 1.125 ? 'PASS' : sfCollapse >= 1.0 ? 'WARN' : 'FAIL';
+    checks.push({
+      id: 'csg-burst-collapse',
+      title: 'Prod. Casing API 5C3',
+      valueText: `Burst ${prodCasingRating.burstPsi.toLocaleString()} · Collapse ${prodCasingRating.collapsePsi.toLocaleString()} psi`,
+      thresholdText: `Collapse SF ${sfCollapse.toFixed(2)}× @ ${computed.prodCasing?.shoeDepthFt.toLocaleString()}'`,
+      verdict: csgVerdict,
+      detail: `${prodCasingRating.label} · ${prodCasingRating.collapseRegime} regime (${prodCasingRating.wallIn}" WT)`,
+    });
+  }
+
+  // 4. Radial Drift Clearance Check (Largest Downhole Tool OD vs Production Casing Drift ID)
+  const downholeTools = computed.tubing.filter(
+    (t) => t.kind !== 'datum' && t.kind !== 'hanger'
+  );
+  const parsedToolOds = downholeTools
+    .map((t) => ({ row: t, od: parseFloat(t.maxOd) }))
+    .filter((x) => Number.isFinite(x.od) && x.od > 0);
+  const largestTool = parsedToolOds.sort((a, b) => b.od - a.od)[0] ?? null;
+  const prodCasingDriftIn = computed.prodCasing ? parseFloat(computed.prodCasing.driftIdIn) : NaN;
+  const driftClearanceIn =
+    largestTool && Number.isFinite(prodCasingDriftIn)
+      ? Number((prodCasingDriftIn - largestTool.od).toFixed(3))
+      : null;
+
+  if (driftClearanceIn !== null && largestTool) {
+    const driftVerdict: IntegrityVerdict =
+      driftClearanceIn >= 0.35 ? 'PASS' : driftClearanceIn >= 0.12 ? 'WARN' : 'FAIL';
+    checks.push({
+      id: 'drift-clearance',
+      title: 'Radial Drift Clearance',
+      valueText: `${driftClearanceIn.toFixed(3)}" (${driftClearanceIn >= 0 ? '+' : ''}${(driftClearanceIn / 2).toFixed(3)}"/side)`,
+      thresholdText: `Max OD ${largestTool.od.toFixed(3)}" vs Drift ${prodCasingDriftIn.toFixed(3)}"`,
+      verdict: driftVerdict,
+      detail: `Governing tool: ${largestTool.row.description} inside ${computed.prodCasing?.size} casing`,
+    });
+  }
+
+  // 4b. Minimum Internal String Drift ID (Tubing, PSN, X/XN Nipples, Packers, SSD, SSSV)
+  const internalDriftCandidates = downholeTools
+    .map((t) => {
+      const resolved = resolveToolDriftIdIn(t);
+      const val = parseFloat(resolved);
+      return { row: t, driftIn: Number.isFinite(val) && val > 0 ? val : NaN };
+    })
+    .filter((x) => Number.isFinite(x.driftIn));
+  const tightestDrift =
+    internalDriftCandidates.sort((a, b) => a.driftIn - b.driftIn)[0] ?? null;
+  const minStringDriftIn = tightestDrift ? Number(tightestDrift.driftIn.toFixed(3)) : null;
+  const minStringDriftTool = tightestDrift ? tightestDrift.row.description : null;
+
+  if (tightestDrift && minStringDriftIn !== null) {
+    checks.push({
+      id: 'string-drift-id',
+      title: 'Min String Drift ID',
+      valueText: `${minStringDriftIn.toFixed(3)}" pass-through`,
+      thresholdText: `${tightestDrift.row.kind.toUpperCase()} @ ${tightestDrift.row.topDepthFt.toLocaleString()}' MD`,
+      verdict: minStringDriftIn >= 1.75 ? 'PASS' : 'WARN',
+      detail: `Tightest internal restriction: ${tightestDrift.row.description} (API 5CT / no-go bore)`,
+    });
+  }
+
+  // 5. Dogleg Severity (DLS) & ESP / Packer Bending Check
+  const liftRow = computed.espRow ?? computed.pcpRow ?? computed.srpRow ?? null;
+  const packerRow = computed.tubing.find((t) => t.kind === 'packer') ?? null;
+  const liftZoneDls = liftRow
+    ? Number(sampleTrajectoryAtMd(trajectory, (liftRow.topDepthFt + liftRow.bottomDepthFt) / 2).dlsDegPer100Ft.toFixed(2))
+    : null;
+  const packerZoneDls = packerRow
+    ? Number(sampleTrajectoryAtMd(trajectory, packerRow.topDepthFt).dlsDegPer100Ft.toFixed(2))
+    : null;
+
+  const espLimitDls = 3.0; // Industry standard ESP housing bending limit (°/100ft)
+  const wellLimitDls = 5.0;
+  const governingDls = liftRow && liftZoneDls !== null ? liftZoneDls : trajectory.maxDlsDegPer100Ft;
+  const dlsLimit = liftRow?.kind === 'esp' ? espLimitDls : wellLimitDls;
+  const dlsVerdict: IntegrityVerdict =
+    governingDls <= dlsLimit * 0.85
+      ? 'PASS'
+      : governingDls <= dlsLimit
+      ? 'WARN'
+      : 'FAIL';
+
+  checks.push({
+    id: 'dogleg-check',
+    title: liftRow?.kind === 'esp' ? 'ESP Housing Dogleg Check' : 'Trajectory Dogleg Check',
+    valueText:
+      liftRow && liftZoneDls !== null
+        ? `${liftZoneDls.toFixed(2)}°/100' @ ${liftRow.kind.toUpperCase()} (Max ${trajectory.maxDlsDegPer100Ft.toFixed(2)}°)`
+        : `Max ${trajectory.maxDlsDegPer100Ft.toFixed(2)}°/100' @ ${Math.round(trajectory.maxDlsMdFt).toLocaleString()}'`,
+    thresholdText: `Limit ≤ ${dlsLimit.toFixed(1)}°/100' · Max Inc ${trajectory.maxIncDeg.toFixed(1)}°`,
+    verdict: dlsVerdict,
+    detail:
+      packerZoneDls !== null
+        ? `Packer setting zone DLS: ${packerZoneDls.toFixed(2)}°/100' @ ${packerRow?.topDepthFt.toLocaleString()}' MD`
+        : `Minimum-curvature survey evaluated across ${trajectory.stations.length} stations`,
+  });
+
+  // 6. EOT Submergence & PBTD Barrier Clearance
+  const topBarrier =
+    computed.barriers.length > 0
+      ? Math.min(...computed.barriers.map((b) => b.topDepthFt))
+      : computed.header.pbtdFt;
+  const eotAboveBarrier = topBarrier - computed.eotFt;
+  const barrierVerdict: IntegrityVerdict =
+    eotAboveBarrier >= 50 ? 'PASS' : eotAboveBarrier >= 0 ? 'WARN' : 'FAIL';
+  checks.push({
+    id: 'eot-barrier',
+    title: 'EOT & Barrier Clearance',
+    valueText: `${eotAboveBarrier.toLocaleString()}' above top plug`,
+    thresholdText:
+      computed.espSubmergenceFt !== null
+        ? `${computed.espSubmergenceFt.toLocaleString()}' above producing perf`
+        : `PBTD ${computed.header.pbtdFt.toLocaleString()}' MD`,
+    verdict: barrierVerdict,
+    detail: `EOT ${computed.eotFt.toLocaleString()}' MD vs Top Barrier / PBTD ${topBarrier.toLocaleString()}' MD`,
+  });
+
+  const overallVerdict: IntegrityVerdict = checks.some((c) => c.verdict === 'FAIL')
+    ? 'FAIL'
+    : checks.some((c) => c.verdict === 'WARN')
+    ? 'WARN'
+    : 'PASS';
+
+  return {
+    overallVerdict,
+    tubingRating,
+    prodCasingRating,
+    stringAirWeightKips,
+    buoyedWeightKips,
+    driftClearanceIn,
+    maxToolOdIn: largestTool ? largestTool.od : null,
+    prodCasingDriftIn: Number.isFinite(prodCasingDriftIn) ? prodCasingDriftIn : null,
+    minStringDriftIn,
+    minStringDriftTool,
+    maxWellDls: Number(trajectory.maxDlsDegPer100Ft.toFixed(2)),
+    maxWellDlsMdFt: trajectory.maxDlsMdFt,
+    liftZoneDls,
+    liftZoneName: liftRow ? liftRow.kind.toUpperCase() : null,
+    packerZoneDls,
+    checks,
+  };
+}

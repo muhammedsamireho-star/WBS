@@ -1,0 +1,1238 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ClipboardPaste,
+  GitBranch,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  CompletionModel,
+  EditableCasingRow,
+  SidetrackMethod,
+  SidetrackSpec,
+  SurveyStationInput,
+} from '../types/completionState';
+import {
+  ComputedTrajectory,
+  classifyWellProfile,
+  computeMinimumCurvatureTrajectory,
+  computeSidetrackTrajectory,
+  parseDeviationSurveyText,
+  sampleTrajectoryAtMd,
+} from '../utils/directionalSurvey';
+
+interface DeviationSurveyEditorProps {
+  model: CompletionModel;
+  trajectory: ComputedTrajectory;
+  onChange: (next: CompletionModel) => void;
+  onSurveyApplied?: (maxIncDeg: number) => void;
+}
+
+export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
+  model,
+  trajectory,
+  onChange,
+  onSurveyApplied,
+}) => {
+  const [pasteText, setPasteText] = useState('');
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [stPasteText, setStPasteText] = useState('');
+  const [stFeedback, setStFeedback] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const detectedProfile = useMemo(() => classifyWellProfile(trajectory), [trajectory]);
+
+  const sidetrack = model.sidetrack;
+  const stTrajectory = useMemo(() => {
+    if (!sidetrack?.enabled) return null;
+    return computeSidetrackTrajectory(trajectory, sidetrack, sidetrack.tdMdFt);
+  }, [trajectory, sidetrack]);
+
+  const stTiePoint = useMemo(() => {
+    if (!sidetrack?.enabled) return null;
+    return sampleTrajectoryAtMd(trajectory, sidetrack.topOfWindowMdFt);
+  }, [trajectory, sidetrack]);
+
+  const stProfile = useMemo(
+    () => (stTrajectory ? classifyWellProfile(stTrajectory) : null),
+    [stTrajectory]
+  );
+
+  const inputBase =
+    'w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35 font-mono tabular-nums';
+
+  const commitSurvey = (
+    nextStations: SurveyStationInput[],
+    notifySwitch: boolean
+  ): ComputedTrajectory => {
+    const sorted = [...nextStations].sort((a, b) => a.mdFt - b.mdFt);
+    const nextTraj = computeMinimumCurvatureTrajectory(
+      sorted,
+      model.vsAzimuthMode,
+      model.vsAzimuthDeg,
+      sorted[sorted.length - 1]?.mdFt || model.header.tdMdFt
+    );
+    onChange({
+      ...model,
+      survey: sorted,
+      header: {
+        ...model.header,
+        tdMdFt: Math.round(nextTraj.tdMdFt),
+        tdTvdFt: Math.round(nextTraj.tdTvdFt),
+      },
+    });
+    if (notifySwitch) {
+      onSurveyApplied?.(nextTraj.maxIncDeg);
+    }
+    return nextTraj;
+  };
+
+  const applyParsedText = (raw: string) => {
+    const { stations, skippedLines } = parseDeviationSurveyText(raw);
+    if (stations.length < 2) {
+      setImportFeedback(
+        'Could not find at least 2 valid rows (MD, INC, AZI). Paste columns separated by tab, comma, or spaces.'
+      );
+      return;
+    }
+    const nextTraj = commitSurvey(stations, true);
+    setImportFeedback(
+      `Applied ${stations.length} stations · TD ${Math.round(nextTraj.tdMdFt).toLocaleString()}' MD / ${Math.round(nextTraj.tdTvdFt).toLocaleString()}' TVD · Max Inc ${nextTraj.maxIncDeg.toFixed(1)}°${
+        skippedLines > 0 ? ` (${skippedLines} header/blank skipped)` : ''
+      }.`
+    );
+    setPasteText('');
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        applyParsedText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const updateStation = (id: string, patch: Partial<SurveyStationInput>) => {
+    const nextStations = model.survey.map((s) =>
+      s.id === id ? { ...s, ...patch } : s
+    );
+    commitSurvey(nextStations, false);
+  };
+
+  const addStation = () => {
+    const last = model.survey[model.survey.length - 1];
+    const nextMd = last ? last.mdFt + 500 : 1000;
+    const nextInc = last ? last.incDeg : 0;
+    const nextAzi = last ? last.aziDeg : 0;
+    const nextStations = [
+      ...model.survey,
+      {
+        id: `sv-${Date.now()}`,
+        mdFt: nextMd,
+        incDeg: nextInc,
+        aziDeg: nextAzi,
+      },
+    ];
+    commitSurvey(nextStations, false);
+  };
+
+  const removeStation = (id: string) => {
+    if (model.survey.length <= 2) return;
+    const nextStations = model.survey.filter((s) => s.id !== id);
+    commitSurvey(nextStations, false);
+  };
+
+  const syncHeaderFromSurvey = () => {
+    onChange({
+      ...model,
+      header: {
+        ...model.header,
+        tdMdFt: Math.round(trajectory.tdMdFt),
+        tdTvdFt: Math.round(trajectory.tdTvdFt),
+      },
+    });
+    setImportFeedback(
+      `Synced Well Header TD to ${Math.round(trajectory.tdMdFt).toLocaleString()}' MD / ${Math.round(
+        trajectory.tdTvdFt
+      ).toLocaleString()}' TVD.`
+    );
+  };
+
+  const buildDefaultSidetrackSurvey = (
+    tieMd: number,
+    tdMd: number,
+    tieInc: number,
+    tieAzi: number
+  ): SurveyStationInput[] => {
+    const span = Math.max(400, tdMd - tieMd);
+    const kickAzi = tieInc >= 2 ? tieAzi : 95;
+    const targetInc = Math.min(72, Math.max(tieInc + 36, 48));
+    const fracs = [0.05, 0.28, 0.55, 0.8, 1.0];
+    const incFracs = [0.16, 0.45, 0.74, 0.94, 1.0];
+    const ts = Date.now();
+    return fracs.map((f, idx) => ({
+      id: `st-sv-${ts}-${idx}`,
+      mdFt: Math.round(tieMd + span * f),
+      incDeg: Number((tieInc + (targetInc - tieInc) * incFracs[idx]).toFixed(1)),
+      aziDeg: Number(((kickAzi + idx * 1.5) % 360).toFixed(1)),
+    }));
+  };
+
+  const ensureSidetrackSpec = (): SidetrackSpec => {
+    if (model.sidetrack) return model.sidetrack;
+    const parentTd = Math.max(1000, Math.round(trajectory.tdMdFt || model.header.tdMdFt || 8000));
+    const defaultTop = Math.round((parentTd * 0.65) / 50) * 50;
+    const defaultTd = parentTd + 700;
+    const tie = sampleTrajectoryAtMd(trajectory, defaultTop);
+    return {
+      enabled: true,
+      label: 'ST-1',
+      method: 'whipstock_window',
+      topOfWindowMdFt: defaultTop,
+      bottomOfWindowMdFt: defaultTop + 12,
+      whipstockDepthFt: defaultTop + 15,
+      abandonParentBelowWindow: true,
+      tdMdFt: defaultTd,
+      openHoleSizeIn: '6 1/8"',
+      survey: buildDefaultSidetrackSurvey(defaultTop, defaultTd, tie.incDeg, tie.aziDeg),
+      casings: [],
+    };
+  };
+
+  const updateSidetrack = (patch: Partial<SidetrackSpec>) => {
+    const base = ensureSidetrackSpec();
+    onChange({
+      ...model,
+      sidetrack: { ...base, ...patch },
+    });
+  };
+
+  const toggleSidetrackEnabled = () => {
+    if (model.sidetrack?.enabled) {
+      updateSidetrack({ enabled: false });
+      return;
+    }
+    const base = ensureSidetrackSpec();
+    const tie = sampleTrajectoryAtMd(trajectory, base.topOfWindowMdFt);
+    const nextSurvey =
+      base.survey.length > 0
+        ? base.survey
+        : buildDefaultSidetrackSurvey(base.topOfWindowMdFt, base.tdMdFt, tie.incDeg, tie.aziDeg);
+    onChange({
+      ...model,
+      sidetrack: { ...base, enabled: true, survey: nextSurvey },
+    });
+  };
+
+  const regenerateStBuildSurvey = () => {
+    const base = ensureSidetrackSpec();
+    const tie = sampleTrajectoryAtMd(trajectory, base.topOfWindowMdFt);
+    const nextSurvey = buildDefaultSidetrackSurvey(
+      base.topOfWindowMdFt,
+      base.tdMdFt,
+      tie.incDeg,
+      tie.aziDeg
+    );
+    updateSidetrack({ enabled: true, survey: nextSurvey });
+    setStFeedback(
+      `Generated ${nextSurvey.length}-station Minimum Curvature build survey from ${base.topOfWindowMdFt.toLocaleString()}' to ${base.tdMdFt.toLocaleString()}' MD.`
+    );
+  };
+
+  const addStPerforationQuick = () => {
+    const base = ensureSidetrackSpec();
+    const span = Math.max(200, base.tdMdFt - base.topOfWindowMdFt);
+    const fromFt = Math.round(base.topOfWindowMdFt + span * 0.56);
+    const toFt = Math.min(base.tdMdFt - 40, fromFt + Math.max(30, Math.round(span * 0.1)));
+    const nextCode = String.fromCharCode(65 + (model.perforations.length % 26));
+    onChange({
+      ...model,
+      perforations: [
+        ...model.perforations,
+        {
+          id: `st-perf-${Date.now()}`,
+          code: nextCode,
+          zone: `${base.label || 'ST-1'} Target Zone`,
+          fromFt,
+          toFt: Math.max(fromFt + 10, toFt),
+          status: 'Producing',
+          colorHex: '15803D',
+          branch: 'sidetrack',
+        },
+      ],
+    });
+    setStFeedback(`Added ${base.label || 'ST-1'} Producing Perforation (${nextCode}) @ ${fromFt.toLocaleString()}'–${Math.max(fromFt + 10, toFt).toLocaleString()}' MD.`);
+  };
+
+  const addStBridgePlugQuick = () => {
+    const base = ensureSidetrackSpec();
+    const plugDepth = Math.round(base.tdMdFt - Math.max(50, (base.tdMdFt - base.topOfWindowMdFt) * 0.12));
+    const stCsgSize = base.casings[0]?.size || '7"';
+    onChange({
+      ...model,
+      barriers: [
+        ...model.barriers,
+        {
+          id: `st-bp-${Date.now()}`,
+          kind: 'bridge_plug',
+          label: `${stCsgSize} BP`,
+          topDepthFt: plugDepth,
+          bottomDepthFt: plugDepth + 5,
+          cementCapFt: 0,
+          notes: `${base.label || 'ST-1'} Isolation Bridge Plug`,
+          colorHex: '475569',
+          branch: 'sidetrack',
+        },
+      ],
+    });
+    setStFeedback(`Added ${stCsgSize} Bridge Plug on ${base.label || 'ST-1'} @ ${plugDepth.toLocaleString()}' MD.`);
+  };
+
+  const addParentIsolationBpQuick = () => {
+    const base = ensureSidetrackSpec();
+    const bpDepth = Math.round((base.bottomOfWindowMdFt ?? base.topOfWindowMdFt + 12) + 15);
+    onChange({
+      ...model,
+      barriers: [
+        ...model.barriers,
+        {
+          id: `parent-bp-${Date.now()}`,
+          kind: 'bridge_plug',
+          label: 'BP',
+          topDepthFt: bpDepth,
+          bottomDepthFt: bpDepth + 5,
+          cementCapFt: 0,
+          notes: 'Parent Hole Isolation Below Window',
+          colorHex: '475569',
+          branch: 'parent',
+        },
+      ],
+    });
+    setStFeedback(`Added Parent Hole Isolation BP @ ${bpDepth.toLocaleString()}' MD below window.`);
+  };
+
+  const applyStParsedText = (raw: string) => {
+    const { stations, skippedLines } = parseDeviationSurveyText(raw);
+    if (stations.length < 1) {
+      setStFeedback(
+        'Could not find valid rows (MD, INC, AZI). Paste columns separated by tab, comma, or spaces.'
+      );
+      return;
+    }
+    const base = ensureSidetrackSpec();
+    const maxStMd = stations[stations.length - 1].mdFt;
+    const filtered = stations.filter((s) => s.mdFt >= base.topOfWindowMdFt - 0.01);
+    const nextSurvey = filtered.length > 0 ? filtered : stations;
+    const nextTd = Math.max(base.tdMdFt, Math.round(maxStMd));
+    updateSidetrack({
+      enabled: true,
+      survey: nextSurvey,
+      tdMdFt: nextTd,
+    });
+    const belowWindowSkipped = stations.length - nextSurvey.length;
+    setStFeedback(
+      `Applied ${nextSurvey.length} ST stations tied @ ${base.topOfWindowMdFt.toLocaleString()}' MD · ST TD ${nextTd.toLocaleString()}' MD${
+        skippedLines > 0 ? ` (${skippedLines} header/blank skipped)` : ''
+      }${belowWindowSkipped > 0 ? ` (${belowWindowSkipped} shallower than Window Top omitted)` : ''}.`
+    );
+    setStPasteText('');
+  };
+
+  const handleStFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        applyStParsedText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const addStStation = () => {
+    const base = ensureSidetrackSpec();
+    const last = base.survey[base.survey.length - 1];
+    const tie = sampleTrajectoryAtMd(trajectory, base.topOfWindowMdFt);
+    const nextMd = last ? last.mdFt + 300 : base.topOfWindowMdFt + 150;
+    const nextInc = last ? last.incDeg : Math.min(85, Number((tie.incDeg + 10).toFixed(1)));
+    const nextAzi = last ? last.aziDeg : Number(tie.aziDeg.toFixed(1));
+    updateSidetrack({
+      survey: [
+        ...base.survey,
+        {
+          id: `st-sv-${Date.now()}`,
+          mdFt: nextMd,
+          incDeg: nextInc,
+          aziDeg: nextAzi,
+        },
+      ],
+      tdMdFt: Math.max(base.tdMdFt, Math.round(nextMd)),
+    });
+  };
+
+  const updateStStation = (id: string, patch: Partial<SurveyStationInput>) => {
+    const base = ensureSidetrackSpec();
+    const nextSurvey = base.survey
+      .map((s) => (s.id === id ? { ...s, ...patch } : s))
+      .sort((a, b) => a.mdFt - b.mdFt);
+    const lastMd = nextSurvey[nextSurvey.length - 1]?.mdFt ?? base.tdMdFt;
+    updateSidetrack({
+      survey: nextSurvey,
+      tdMdFt: Math.max(base.topOfWindowMdFt + 100, Math.round(lastMd)),
+    });
+  };
+
+  const removeStStation = (id: string) => {
+    const base = ensureSidetrackSpec();
+    updateSidetrack({
+      survey: base.survey.filter((s) => s.id !== id),
+    });
+  };
+
+  const addStCasing = (isLiner: boolean) => {
+    const base = ensureSidetrackSpec();
+    const newRow: EditableCasingRow = {
+      id: `st-csg-${Date.now()}`,
+      size: isLiner ? '4 1/2"' : '5"',
+      weightPpf: isLiner ? 12.6 : 18,
+      grade: 'L-80',
+      shoeDepthFt: Math.max(base.topOfWindowMdFt + 200, base.tdMdFt - 100),
+      top: isLiner ? `TOL ${base.topOfWindowMdFt.toLocaleString()}'` : 'Surface',
+      isLiner,
+      topDepthFt: isLiner ? base.topOfWindowMdFt : 0,
+      driftIdIn: isLiner ? '3.833' : '4.151',
+      sectionLabel: isLiner ? `${base.label || 'ST-1'} Liner` : `${base.label || 'ST-1'} Casing`,
+      colorHex: isLiner ? '0F766E' : 'B45309',
+    };
+    updateSidetrack({ casings: [...base.casings, newRow] });
+  };
+
+  const updateStCasing = (id: string, patch: Partial<EditableCasingRow>) => {
+    const base = ensureSidetrackSpec();
+    updateSidetrack({
+      casings: base.casings.map((c) => {
+        if (c.id !== id) return c;
+        const next = { ...c, ...patch };
+        if (patch.isLiner !== undefined) {
+          next.top = patch.isLiner
+            ? `TOL ${(next.topDepthFt ?? base.topOfWindowMdFt).toLocaleString()}'`
+            : 'Surface';
+        } else if (patch.topDepthFt !== undefined && next.isLiner) {
+          next.top = `TOL ${patch.topDepthFt.toLocaleString()}'`;
+        }
+        return next;
+      }),
+    });
+  };
+
+  const removeStCasing = (id: string) => {
+    const base = ensureSidetrackSpec();
+    updateSidetrack({
+      casings: base.casings.filter((c) => c.id !== id),
+    });
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Auto-Detected Trajectory Profile + VS Azimuth Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-700 text-white font-semibold text-[11px]">
+            {detectedProfile.typeLabel}
+          </span>
+          <span className="text-slate-700 dark:text-slate-200 font-medium">
+            {detectedProfile.summary}
+          </span>
+          <span className="text-slate-400">·</span>
+          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+            Auto-drawn directly from your survey stations (MD · INC · AZI)
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              VS Plane Azimuth:
+            </span>
+            <select
+              value={model.vsAzimuthMode}
+              onChange={(e) =>
+                onChange({
+                  ...model,
+                  vsAzimuthMode: e.target.value as 'auto' | 'manual',
+                })
+              }
+              className="px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+            >
+              <option value="auto">Auto ({trajectory.closureAziDeg.toFixed(1)}°)</option>
+              <option value="manual">Manual (°)</option>
+            </select>
+            {model.vsAzimuthMode === 'manual' && (
+              <input
+                type="number"
+                value={model.vsAzimuthDeg}
+                onChange={(e) =>
+                  onChange({
+                    ...model,
+                    vsAzimuthDeg: Number(e.target.value) || 0,
+                  })
+                }
+                className="w-16 px-2 py-1 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              />
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={syncHeaderFromSurvey}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Sync TD/TVD to Header</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Paste from Excel / Upload CSV Box */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-5 flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Paste Deviation Survey (Excel / CSV: MD · INC · AZI)
+            </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,.txt,.tsv"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Upload className="w-3 h-3" />
+              <span>Upload CSV/TXT</span>
+            </button>
+          </div>
+          <textarea
+            rows={6}
+            value={pasteText}
+            onChange={(e) => setPasteText(e.target.value)}
+            placeholder={`Paste 3 columns directly from Excel:\nMD(ft)   INC(deg)   AZI(deg)\n0        0.0        0.0\n2000     1.2        115.0\n3500     24.5       120.0\n6750     38.0       124.0`}
+            className="w-full p-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={!pasteText.trim()}
+              onClick={() => applyParsedText(pasteText)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>Apply Survey &amp; Redraw Trajectory</span>
+            </button>
+            {importFeedback && (
+              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                {importFeedback}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Editable Station Table with Live Minimum Curvature Output */}
+        <div className="lg:col-span-7 flex flex-col">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Survey Stations ({model.survey.length} stations · Auto-calculates TVD, N/S, E/W, VS, DLS)
+            </span>
+            <button
+              type="button"
+              onClick={addStation}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Station</span>
+            </button>
+          </div>
+
+          <div className="overflow-auto max-h-[420px] border border-slate-200 dark:border-slate-800 rounded-md">
+            <table className="w-full text-right border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="py-1.5 px-1.5 text-center w-9">#</th>
+                  <th className="py-1.5 px-2">MD (ft)</th>
+                  <th className="py-1.5 px-2">INC (°)</th>
+                  <th className="py-1.5 px-2">AZI (°)</th>
+                  <th className="py-1.5 px-2">TVD (ft)</th>
+                  <th className="py-1.5 px-2">VS (ft)</th>
+                  <th className="py-1.5 px-2">DLS</th>
+                  <th className="py-1.5 px-1.5 w-8" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 font-mono tabular-nums">
+                {model.survey.map((st, idx) => {
+                  const comp = trajectory.stations.find((c) => c.id === st.id) ?? trajectory.stations[idx];
+                  return (
+                    <tr key={st.id}>
+                      <td className="py-1 px-1.5 text-center text-[10px] text-slate-400">
+                        {idx + 1}
+                      </td>
+                      <td className="py-1 px-1.5 w-24">
+                        <input
+                          type="number"
+                          value={st.mdFt}
+                          onChange={(e) =>
+                            updateStation(st.id, { mdFt: Math.max(0, Number(e.target.value) || 0) })
+                          }
+                          className={`${inputBase} text-right`}
+                        />
+                      </td>
+                      <td className="py-1 px-1.5 w-20">
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={st.incDeg}
+                          onChange={(e) =>
+                            updateStation(st.id, {
+                              incDeg: Math.max(0, Math.min(180, Number(e.target.value) || 0)),
+                            })
+                          }
+                          className={`${inputBase} text-right`}
+                        />
+                      </td>
+                      <td className="py-1 px-1.5 w-20">
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={st.aziDeg}
+                          onChange={(e) =>
+                            updateStation(st.id, { aziDeg: Number(e.target.value) || 0 })
+                          }
+                          className={`${inputBase} text-right`}
+                        />
+                      </td>
+                      <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                        {comp ? Math.round(comp.tvdFt).toLocaleString() : '—'}
+                      </td>
+                      <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                        {comp ? Math.round(comp.vsFt).toLocaleString() : '—'}
+                      </td>
+                      <td
+                        className={`py-1 px-2 font-semibold ${
+                          comp && comp.dlsDegPer100Ft >= 5
+                            ? 'text-red-600 dark:text-red-400'
+                            : comp && comp.dlsDegPer100Ft >= 2.5
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {comp ? comp.dlsDegPer100Ft.toFixed(2) : '—'}
+                      </td>
+                      <td className="py-1 px-1.5 text-center">
+                        {model.survey.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => removeStation(st.id)}
+                            aria-label="Remove station"
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* ================================================================= */}
+      {/* SIDETRACK / CASING EXIT (ST) CONFIGURATION                        */}
+      {/* ================================================================= */}
+      <div className="border border-teal-200 dark:border-teal-900/70 rounded-lg overflow-hidden bg-white dark:bg-[#0f1623]">
+        <div className="px-4 py-3 bg-teal-50/70 dark:bg-teal-950/30 border-b border-teal-200/80 dark:border-teal-900/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <GitBranch className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+            <div>
+              <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                Sidetrack / Re-Entry (ST) Window &amp; New Hole Section
+              </h4>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                Exit an existing parent well through a whipstock window, section mill, or open-hole sidetrack — auto-tied to parent coordinates and drawn directly on the wellbore sketch.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {sidetrack?.enabled && stProfile && (
+              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded bg-teal-700 text-white text-[11px] font-semibold">
+                {sidetrack.label || 'ST-1'}: {stProfile.typeLabel}
+              </span>
+            )}
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-900 text-xs font-semibold text-teal-900 dark:text-teal-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(sidetrack?.enabled)}
+                onChange={toggleSidetrackEnabled}
+                className="accent-teal-700"
+              />
+              <span>Enable Sidetrack</span>
+            </label>
+          </div>
+        </div>
+
+        {sidetrack?.enabled && (
+          <div className="p-4 space-y-5">
+            {/* Window / Whipstock Parameters */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  ST Label
+                </label>
+                <input
+                  type="text"
+                  value={sidetrack.label}
+                  onChange={(e) => updateSidetrack({ label: e.target.value })}
+                  placeholder="ST-1"
+                  className={inputBase}
+                />
+              </div>
+
+              <div className="col-span-2">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Sidetrack Method
+                </label>
+                <select
+                  value={sidetrack.method}
+                  onChange={(e) =>
+                    updateSidetrack({ method: e.target.value as SidetrackMethod })
+                  }
+                  className="w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                >
+                  <option value="whipstock_window">Casing Exit / Whipstock Window</option>
+                  <option value="section_mill">Section Mill / Cement Plug</option>
+                  <option value="open_hole_sidetrack">Open-Hole Sidetrack</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Top of Window MD (ft)
+                </label>
+                <input
+                  type="number"
+                  value={sidetrack.topOfWindowMdFt}
+                  onChange={(e) => {
+                    const top = Math.max(0, Number(e.target.value) || 0);
+                    updateSidetrack({
+                      topOfWindowMdFt: top,
+                      bottomOfWindowMdFt:
+                        sidetrack.bottomOfWindowMdFt && sidetrack.bottomOfWindowMdFt > top
+                          ? sidetrack.bottomOfWindowMdFt
+                          : top + 12,
+                    });
+                  }}
+                  className={`${inputBase} text-right`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Bottom of Window (ft)
+                </label>
+                <input
+                  type="number"
+                  value={sidetrack.bottomOfWindowMdFt ?? sidetrack.topOfWindowMdFt + 12}
+                  onChange={(e) =>
+                    updateSidetrack({
+                      bottomOfWindowMdFt: Math.max(
+                        sidetrack.topOfWindowMdFt,
+                        Number(e.target.value) || 0
+                      ),
+                    })
+                  }
+                  className={`${inputBase} text-right`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Whipstock / Plug MD
+                </label>
+                <input
+                  type="number"
+                  value={sidetrack.whipstockDepthFt ?? sidetrack.topOfWindowMdFt + 15}
+                  onChange={(e) =>
+                    updateSidetrack({
+                      whipstockDepthFt: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className={`${inputBase} text-right`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  ST TD (ft MD)
+                </label>
+                <input
+                  type="number"
+                  value={sidetrack.tdMdFt}
+                  onChange={(e) =>
+                    updateSidetrack({
+                      tdMdFt: Math.max(
+                        sidetrack.topOfWindowMdFt + 50,
+                        Number(e.target.value) || 0
+                      ),
+                    })
+                  }
+                  className={`${inputBase} text-right`}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-4 text-xs">
+                <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sidetrack.abandonParentBelowWindow}
+                    onChange={(e) =>
+                      updateSidetrack({ abandonParentBelowWindow: e.target.checked })
+                    }
+                    className="accent-amber-600"
+                  />
+                  <span>Dim / Mark Parent Hole Abandoned Below Window</span>
+                </label>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500">ST Open Hole Size:</span>
+                  <input
+                    type="text"
+                    value={sidetrack.openHoleSizeIn ?? ''}
+                    onChange={(e) => updateSidetrack({ openHoleSizeIn: e.target.value })}
+                    placeholder='6 1/8"'
+                    className="w-20 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {stTiePoint && (
+                <div className="text-[11px] font-mono text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 rounded border border-teal-200 dark:border-teal-800">
+                  Tie-In @ {Math.round(stTiePoint.mdFt).toLocaleString()}&apos; MD · TVD{' '}
+                  {Math.round(stTiePoint.tvdFt).toLocaleString()}&apos; · INC{' '}
+                  {stTiePoint.incDeg.toFixed(1)}° · AZI {stTiePoint.aziDeg.toFixed(1)}°
+                </div>
+              )}
+            </div>
+
+            {/* Sidetrack Deviation Survey Input */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="lg:col-span-5 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    {sidetrack.label || 'ST-1'} Deviation Survey (from Window Top MD)
+                  </label>
+                  <input
+                    ref={stFileInputRef}
+                    type="file"
+                    accept=".csv,.txt,.tsv"
+                    onChange={handleStFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => stFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Upload CSV/TXT</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={5}
+                  value={stPasteText}
+                  onChange={(e) => setStPasteText(e.target.value)}
+                  placeholder={`Paste ${sidetrack.label || 'ST-1'} survey from Top of Window (${sidetrack.topOfWindowMdFt}' MD):\nMD(ft)   INC(deg)   AZI(deg)\n${sidetrack.topOfWindowMdFt}     ${stTiePoint ? stTiePoint.incDeg.toFixed(1) : '0.0'}        ${stTiePoint ? stTiePoint.aziDeg.toFixed(1) : '0.0'}\n${sidetrack.topOfWindowMdFt + 300}     18.0       115.0\n${sidetrack.topOfWindowMdFt + 900}     34.0       120.0`}
+                  className="w-full p-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/35"
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!stPasteText.trim()}
+                    onClick={() => applyStParsedText(stPasteText)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    <span>Apply Survey</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={regenerateStBuildSurvey}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Auto Build Curve</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSurveyApplied?.(Math.max(trajectory.maxIncDeg, stTrajectory?.maxIncDeg ?? 0))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 transition-colors cursor-pointer"
+                  >
+                    <span>View ST on Sketch</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mr-1">
+                    Quick Add:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={addStPerforationQuick}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>ST Perf</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addStBridgePlugQuick}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>ST Bridge Plug</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addParentIsolationBpQuick}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Parent BP Below Window</span>
+                  </button>
+                </div>
+                {stFeedback && (
+                  <span className="text-[11px] text-teal-700 dark:text-teal-400 font-medium">
+                    {stFeedback}
+                  </span>
+                )}
+              </div>
+
+              <div className="lg:col-span-7 flex flex-col">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    {sidetrack.label || 'ST-1'} Stations ({sidetrack.survey.length} entered · auto-tied at{' '}
+                    {sidetrack.topOfWindowMdFt.toLocaleString()}&apos; MD)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={addStStation}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add ST Station</span>
+                  </button>
+                </div>
+
+                <div className="overflow-auto max-h-[260px] border border-slate-200 dark:border-slate-800 rounded-md">
+                  <table className="w-full text-right border-collapse text-xs">
+                    <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="py-1.5 px-1.5 text-center w-9">#</th>
+                        <th className="py-1.5 px-2">MD (ft)</th>
+                        <th className="py-1.5 px-2">INC (°)</th>
+                        <th className="py-1.5 px-2">AZI (°)</th>
+                        <th className="py-1.5 px-2">TVD (ft)</th>
+                        <th className="py-1.5 px-2">VS (ft)</th>
+                        <th className="py-1.5 px-2">DLS</th>
+                        <th className="py-1.5 px-1.5 w-8" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 font-mono tabular-nums">
+                      {sidetrack.survey.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={8}
+                            className="py-4 px-3 text-center font-sans text-[11px] text-slate-500 dark:text-slate-400"
+                          >
+                            No sidetrack stations entered yet. Paste Excel/CSV rows or click &quot;Add ST Station&quot;. Until then, the branch projects straight from the Window Top tie-in angle.
+                          </td>
+                        </tr>
+                      ) : (
+                        sidetrack.survey.map((st, idx) => {
+                          const comp = stTrajectory?.stations.find((c) => c.id === st.id);
+                          return (
+                            <tr key={st.id}>
+                              <td className="py-1 px-1.5 text-center text-[10px] text-slate-400">
+                                {idx + 1}
+                              </td>
+                              <td className="py-1 px-1.5 w-24">
+                                <input
+                                  type="number"
+                                  value={st.mdFt}
+                                  onChange={(e) =>
+                                    updateStStation(st.id, {
+                                      mdFt: Math.max(
+                                        sidetrack.topOfWindowMdFt,
+                                        Number(e.target.value) || 0
+                                      ),
+                                    })
+                                  }
+                                  className={`${inputBase} text-right`}
+                                />
+                              </td>
+                              <td className="py-1 px-1.5 w-20">
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={st.incDeg}
+                                  onChange={(e) =>
+                                    updateStStation(st.id, {
+                                      incDeg: Math.max(0, Math.min(180, Number(e.target.value) || 0)),
+                                    })
+                                  }
+                                  className={`${inputBase} text-right`}
+                                />
+                              </td>
+                              <td className="py-1 px-1.5 w-20">
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={st.aziDeg}
+                                  onChange={(e) =>
+                                    updateStStation(st.id, { aziDeg: Number(e.target.value) || 0 })
+                                  }
+                                  className={`${inputBase} text-right`}
+                                />
+                              </td>
+                              <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                                {comp ? Math.round(comp.tvdFt).toLocaleString() : '—'}
+                              </td>
+                              <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                                {comp ? Math.round(comp.vsFt).toLocaleString() : '—'}
+                              </td>
+                              <td
+                                className={`py-1 px-2 font-semibold ${
+                                  comp && comp.dlsDegPer100Ft >= 5
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : comp && comp.dlsDegPer100Ft >= 2.5
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {comp ? comp.dlsDegPer100Ft.toFixed(2) : '—'}
+                              </td>
+                              <td className="py-1 px-1.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => removeStStation(st.id)}
+                                  aria-label="Remove sidetrack station"
+                                  className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Sidetrack Casing / Liner Strings */}
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {sidetrack.label || 'ST-1'} Casing &amp; Liner Strings (Added to Sketch &amp; Table 2)
+                  </h5>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Enter the sidetrack liner or casing strings run out of the window. They will draw directly on the branched wellbore and appear in Table 2 tagged [{sidetrack.label || 'ST-1'}].
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => addStCasing(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add ST Liner</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addStCasing(false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add ST Casing</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-auto border border-slate-200 dark:border-slate-800 rounded-md">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="py-1.5 px-2">Size</th>
+                      <th className="py-1.5 px-2">Wt (ppf)</th>
+                      <th className="py-1.5 px-2">Grade</th>
+                      <th className="py-1.5 px-2 text-center">Liner?</th>
+                      <th className="py-1.5 px-2">Top / TOL MD</th>
+                      <th className="py-1.5 px-2">Shoe MD</th>
+                      <th className="py-1.5 px-2">Drift ID</th>
+                      <th className="py-1.5 px-2">Section Name</th>
+                      <th className="py-1.5 px-2 text-center">Color</th>
+                      <th className="py-1.5 px-2 w-8" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                    {sidetrack.casings.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={10}
+                          className="py-3 px-3 text-center text-[11px] text-slate-500 dark:text-slate-400"
+                        >
+                          No sidetrack casing or liner strings yet — the sidetrack renders as open hole unless you add a liner/casing above.
+                        </td>
+                      </tr>
+                    ) : (
+                      sidetrack.casings.map((csg) => (
+                        <tr key={csg.id}>
+                          <td className="py-1 px-1.5 w-20">
+                            <input
+                              type="text"
+                              value={csg.size}
+                              onChange={(e) => updateStCasing(csg.id, { size: e.target.value })}
+                              className={inputBase}
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 w-16">
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={csg.weightPpf}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, {
+                                  weightPpf: Number(e.target.value) || 0,
+                                })
+                              }
+                              className={`${inputBase} text-right`}
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 w-20">
+                            <input
+                              type="text"
+                              value={csg.grade}
+                              onChange={(e) => updateStCasing(csg.id, { grade: e.target.value })}
+                              className={inputBase}
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(csg.isLiner)}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, { isLiner: e.target.checked })
+                              }
+                              className="accent-teal-700"
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 w-24">
+                            <input
+                              type="number"
+                              disabled={!csg.isLiner}
+                              value={csg.isLiner ? csg.topDepthFt ?? sidetrack.topOfWindowMdFt : 0}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, {
+                                  topDepthFt: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className={`${inputBase} text-right disabled:opacity-45`}
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 w-24">
+                            <input
+                              type="number"
+                              value={csg.shoeDepthFt}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, {
+                                  shoeDepthFt: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className={`${inputBase} text-right`}
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 w-20">
+                            <input
+                              type="text"
+                              value={csg.driftIdIn}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, { driftIdIn: e.target.value })
+                              }
+                              className={`${inputBase} text-right`}
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 min-w-[120px]">
+                            <input
+                              type="text"
+                              value={csg.sectionLabel}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, { sectionLabel: e.target.value })
+                              }
+                              className="w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 text-center">
+                            <input
+                              type="color"
+                              value={`#${csg.colorHex.replace('#', '')}`}
+                              onChange={(e) =>
+                                updateStCasing(csg.id, {
+                                  colorHex: e.target.value.replace('#', '').toUpperCase(),
+                                })
+                              }
+                              className="w-7 h-6 rounded border border-slate-300 cursor-pointer bg-transparent"
+                            />
+                          </td>
+                          <td className="py-1 px-1.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() => removeStCasing(csg.id)}
+                              aria-label="Remove sidetrack casing"
+                              className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

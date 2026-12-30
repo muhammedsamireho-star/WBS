@@ -1,0 +1,6 @@
+{
+  "name": "Well AL-54 Drilling & Casing Dossier",
+  "description": "Interactive drilling operations report, wellbore schematic, time-vs-depth curve, and incident remediation ledger for Well AL-54 (Rig NDC-8).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

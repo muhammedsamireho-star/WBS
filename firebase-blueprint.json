@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated petroleum engineer workspace root document (non-PII metadata only).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching path parameter."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name shown in the WBS Design cloud sync bar."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest workspace update."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "WellDesignRecord": {
+      "title": "WellDesignRecord",
+      "description": "Cloud-synced parametric wellbore completion design belonging to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique well design document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Human-readable well design title."
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Oilfield or concession name."
+        },
+        "well": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Well identifier (e.g., AL-54)."
+        },
+        "activeLiftType": {
+          "type": "string",
+          "enum": ["ESP", "SRP", "PCP", "Gas Lift", "Natural Flow"],
+          "maxLength": 32,
+          "description": "Active artificial lift classification."
+        },
+        "tdMdFt": {
+          "type": "number",
+          "description": "Total measured depth in feet."
+        },
+        "model": {
+          "type": "object",
+          "description": "Structured native map containing header, labels, tubing, casings, perforations, barriers, pumpSpecs, and survey."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "field",
+        "well",
+        "activeLiftType",
+        "tdMdFt",
+        "model",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ApiStandardEntry": {
+      "title": "ApiStandardEntry",
+      "description": "Custom or company-calibrated API 5CT/6A/11D1 standard record (tubing, casing, hanger, packer, or artificial lift).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique catalog entry identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["tubing", "casing", "hanger", "packer", "lift"],
+          "maxLength": 24,
+          "description": "Equipment standard category."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Short API or vendor standard code."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Full display label for catalog picker."
+        },
+        "spec": {
+          "type": "object",
+          "description": "Structured native map of API dimensions, steel grade, burst/collapse/yield ratings, or hanger/packer validation grade."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "category",
+        "code",
+        "label",
+        "spec",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-isolated engineer workspace profile root."
+    },
+    "/users/{userId}/wells/{wellId}": {
+      "schema": {
+        "$ref": "#/entities/WellDesignRecord"
+      },
+      "description": "Owner-isolated saved wellbore completion designs synced across devices."
+    },
+    "/users/{userId}/standards/{standardId}": {
+      "schema": {
+        "$ref": "#/entities/ApiStandardEntry"
+      },
+      "description": "Owner-isolated custom API 5CT/6A/11D1 tubular, hanger, packer, and artificial lift standards."
+    }
+  }
+}
