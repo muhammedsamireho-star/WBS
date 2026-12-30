@@ -73,6 +73,39 @@ import { DeviationSurveyEditor } from './DeviationSurveyEditor';
 
 export type EditorTab = 'survey' | 'well' | 'equipment' | 'pump_specs';
 
+// Precomputed static catalog buckets hoisted outside React render loops for smooth typing performance
+const GIANT_PACKERS = STANDARD_PACKER_CATALOG.filter((p) =>
+  (p.vendor ?? '').toLowerCase().includes('giant')
+);
+const ESP_BYPASS_PACKERS = STANDARD_PACKER_CATALOG.filter(
+  (p) => p.packerProfile === 'esp_bypass'
+);
+const BH_PACKERS = STANDARD_PACKER_CATALOG.filter(
+  (p) => p.vendor === 'Baker Hughes' && p.packerProfile !== 'esp_bypass'
+);
+const HAL_PACKERS = STANDARD_PACKER_CATALOG.filter(
+  (p) => p.vendor === 'Halliburton' && p.packerProfile !== 'esp_bypass'
+);
+const SLB_PACKERS = STANDARD_PACKER_CATALOG.filter(
+  (p) => p.vendor === 'SLB' && p.packerProfile !== 'esp_bypass'
+);
+const WFT_PACKERS = STANDARD_PACKER_CATALOG.filter(
+  (p) => p.vendor === 'Weatherford' && p.packerProfile !== 'esp_bypass'
+);
+const API_PACKERS = STANDARD_PACKER_CATALOG.filter(
+  (p) =>
+    (p.vendor ?? 'API 11D1 Standard') === 'API 11D1 Standard' &&
+    p.packerProfile !== 'esp_bypass'
+);
+const HANGER_GROUPS_PRECOMPUTED = Array.from(
+  new Set(STANDARD_HANGER_CATALOG.map((h) => h.group ?? 'API 6A Tubing Hangers'))
+).map((grp) => ({
+  group: grp,
+  items: STANDARD_HANGER_CATALOG.filter(
+    (h) => (h.group ?? 'API 6A Tubing Hangers') === grp
+  ),
+}));
+
 export interface SelectedSketchElement {
   category: 'tubing' | 'casing' | 'perf' | 'barrier';
   id: string;
@@ -2548,29 +2581,13 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                   (p) => p.packerProfile === row.packerProfile
                                 )
                               : undefined;
-                          const giantPackers = STANDARD_PACKER_CATALOG.filter((p) =>
-                            (p.vendor ?? '').toLowerCase().includes('giant')
-                          );
-                          const espBypassPackers = STANDARD_PACKER_CATALOG.filter(
-                            (p) => p.packerProfile === 'esp_bypass'
-                          );
-                          const bhPackers = STANDARD_PACKER_CATALOG.filter(
-                            (p) => p.vendor === 'Baker Hughes' && p.packerProfile !== 'esp_bypass'
-                          );
-                          const halPackers = STANDARD_PACKER_CATALOG.filter(
-                            (p) => p.vendor === 'Halliburton' && p.packerProfile !== 'esp_bypass'
-                          );
-                          const slbPackers = STANDARD_PACKER_CATALOG.filter(
-                            (p) => p.vendor === 'SLB' && p.packerProfile !== 'esp_bypass'
-                          );
-                          const wftPackers = STANDARD_PACKER_CATALOG.filter(
-                            (p) => p.vendor === 'Weatherford' && p.packerProfile !== 'esp_bypass'
-                          );
-                          const apiPackers = STANDARD_PACKER_CATALOG.filter(
-                            (p) =>
-                              (p.vendor ?? 'API 11D1 Standard') === 'API 11D1 Standard' &&
-                              p.packerProfile !== 'esp_bypass'
-                          );
+                          const giantPackers = GIANT_PACKERS;
+                          const espBypassPackers = ESP_BYPASS_PACKERS;
+                          const bhPackers = BH_PACKERS;
+                          const halPackers = HAL_PACKERS;
+                          const slbPackers = SLB_PACKERS;
+                          const wftPackers = WFT_PACKERS;
+                          const apiPackers = API_PACKERS;
                           const giantTools = toolSpecs.filter((s) =>
                             (s.vendor ?? '').toLowerCase().includes('giant')
                           );
@@ -2582,13 +2599,6 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             matchedHangerSpec?.apiSpec ??
                             matchedPackerSpec?.apiSpec ??
                             getGoverningApiSpecLabel(row.kind);
-                          const hangerGroups = Array.from(
-                            new Set(
-                              STANDARD_HANGER_CATALOG.map(
-                                (h) => h.group ?? 'API 6A Tubing Hangers'
-                              )
-                            )
-                          );
 
                           return (
                             <div className="flex flex-col sm:flex-row gap-1">
@@ -2621,11 +2631,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                   className="sm:w-64 px-1.5 py-1 text-[11px] bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-900 dark:text-sky-200 font-medium"
                                 >
                                   <option value="">API 6A Hanger (Size &amp; Thread)...</option>
-                                  {hangerGroups.map((grp) => (
-                                    <optgroup key={grp} label={grp}>
-                                      {STANDARD_HANGER_CATALOG.filter(
-                                        (h) => (h.group ?? 'API 6A Tubing Hangers') === grp
-                                      ).map((h) => (
+                                  {HANGER_GROUPS_PRECOMPUTED.map(({ group, items }) => (
+                                    <optgroup key={group} label={group}>
+                                      {items.map((h) => (
                                         <option key={h.id} value={h.id}>
                                           {h.label}
                                         </option>
@@ -2984,7 +2992,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             type="button"
                             onClick={() => selectTab('pump_specs')}
                             title="Auto-linked to Step 4 Pump Specs total — click to edit components"
-                            className="w-full px-2 py-1 text-xs font-mono text-right tabular-nums font-bold bg-blue-50 dark:bg-blue-950/50 border border-blue-300 dark:border-blue-700 rounded text-blue-800 dark:text-blue-200 hover:bg-blue-100 cursor-pointer"
+                            className="w-full px-2 py-1 text-xs font-mono text-right tabular-nums font-bold bg-blue-50 dark:bg-blue-950/50 border border-blue-300 dark:border-blue-700 rounded text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer"
                           >
                             {row.lengthFt.toFixed(2)} ↗
                           </button>

@@ -83,6 +83,30 @@ export default function App() {
             <PWAInstallButton />
           </div>
         </div>
+
+        {/* Mobile (<768px) scrollable workflow step strip */}
+        <nav
+          aria-label="Mobile wellbore design steps"
+          className="md:hidden border-t border-slate-200 dark:border-slate-800 px-4 py-1.5 flex items-center gap-2 overflow-x-auto"
+        >
+          {WORKFLOW_NAV.map((item) => {
+            const isCurrent = activeStep === item.tab;
+            return (
+              <button
+                key={`mob-${item.tab}`}
+                type="button"
+                onClick={() => handleJumpToStep(item.tab)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  isCurrent
+                    ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       <main

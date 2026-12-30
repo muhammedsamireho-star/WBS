@@ -95,7 +95,7 @@ function dlsColor(dls: number): string {
   return '#0284C7';
 }
 
-export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
+export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = React.memo(({
   computed,
   trajectory,
   sidetrackTrajectory,
@@ -103,10 +103,20 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
 }) => {
   const [scaleMode, setScaleMode] = useState<'fit' | 'equal'>('fit');
   const [showDlsHeat, setShowDlsHeat] = useState(false);
-  const [hoverSample, setHoverSample] = useState<ScreenPt | null>(null);
   const [stationTableTab, setStationTableTab] = useState<'parent' | 'sidetrack'>('parent');
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const svgRef = externalSvgRef ?? internalSvgRef;
+  const hoverGroupRef = useRef<SVGGElement | null>(null);
+  const hoverHLineRef = useRef<SVGLineElement | null>(null);
+  const hoverVLineRef = useRef<SVGLineElement | null>(null);
+  const hoverDotRef = useRef<SVGCircleElement | null>(null);
+  const hoverHudRef = useRef<HTMLDivElement | null>(null);
+  const hoverMdRef = useRef<HTMLSpanElement | null>(null);
+  const hoverTvdRef = useRef<HTMLSpanElement | null>(null);
+  const hoverIncRef = useRef<HTMLSpanElement | null>(null);
+  const hoverAziRef = useRef<HTMLSpanElement | null>(null);
+  const hoverVsRef = useRef<HTMLSpanElement | null>(null);
+  const hoverDlsRef = useRef<HTMLSpanElement | null>(null);
 
   const detectedProfile = useMemo(() => classifyWellProfile(trajectory), [trajectory]);
   const sidetrack = computed.sidetrack?.enabled ? computed.sidetrack : null;
@@ -313,7 +323,39 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
   const hangerRow = computed.tubing.find((t) => t.kind === 'hanger') ?? null;
   const tubingTopMd = hangerRow ? hangerRow.bottomDepthFt : computed.header.rkbFt;
 
-  // Interactive hover probe along the curved borehole
+  const applyHoverOverlay = (best: ScreenPt | null) => {
+    const grp = hoverGroupRef.current;
+    const hud = hoverHudRef.current;
+    if (!best) {
+      if (grp) grp.style.display = 'none';
+      if (hud) hud.style.display = 'none';
+      return;
+    }
+    const sxStr = best.sx.toFixed(1);
+    const syStr = best.sy.toFixed(1);
+    if (hoverHLineRef.current) {
+      hoverHLineRef.current.setAttribute('y1', syStr);
+      hoverHLineRef.current.setAttribute('y2', syStr);
+    }
+    if (hoverVLineRef.current) {
+      hoverVLineRef.current.setAttribute('x1', sxStr);
+      hoverVLineRef.current.setAttribute('x2', sxStr);
+    }
+    if (hoverDotRef.current) {
+      hoverDotRef.current.setAttribute('cx', sxStr);
+      hoverDotRef.current.setAttribute('cy', syStr);
+    }
+    if (grp) grp.style.display = '';
+    if (hoverMdRef.current) hoverMdRef.current.textContent = `MD: ${Math.round(best.sample.mdFt).toLocaleString()}'`;
+    if (hoverTvdRef.current) hoverTvdRef.current.textContent = `TVD: ${Math.round(best.sample.tvdFt).toLocaleString()}'`;
+    if (hoverIncRef.current) hoverIncRef.current.textContent = `INC: ${best.sample.incDeg.toFixed(1)}°`;
+    if (hoverAziRef.current) hoverAziRef.current.textContent = `AZI: ${best.sample.aziDeg.toFixed(1)}°`;
+    if (hoverVsRef.current) hoverVsRef.current.textContent = `VS: ${Math.round(best.sample.vsFt).toLocaleString()}'`;
+    if (hoverDlsRef.current) hoverDlsRef.current.textContent = `DLS: ${best.sample.dlsDegPer100Ft.toFixed(2)}°/100'`;
+    if (hud) hud.style.display = 'flex';
+  };
+
+  // Interactive hover probe along the curved borehole (zero React re-renders for 60fps smoothness)
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     const svg = svgRef.current;
     if (!svg || fullPathPts.length === 0) return;
@@ -329,7 +371,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
         best = pt;
       }
     }
-    setHoverSample(best);
+    applyHoverOverlay(best);
   };
 
   // Build right-column callouts (smart non-overlapping Y placement)
@@ -794,7 +836,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
               viewBox={`0 0 ${W} ${H}`}
               className="w-full h-auto block cursor-crosshair select-none"
               onMouseMove={handleMouseMove}
-              onMouseLeave={() => setHoverSample(null)}
+              onMouseLeave={() => applyHoverOverlay(null)}
               xmlns="http://www.w3.org/2000/svg"
             >
               <defs>
@@ -2267,37 +2309,38 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
                   );
                 })()}
 
-                {/* Interactive Crosshair Probe Marker */}
-                {hoverSample && (
-                  <g>
-                    <line
-                      x1={PAD_L}
-                      y1={hoverSample.sy}
-                      x2={PAD_L + plotW}
-                      y2={hoverSample.sy}
-                      stroke="#2563EB"
-                      strokeWidth="0.8"
-                      strokeDasharray="3,3"
-                    />
-                    <line
-                      x1={hoverSample.sx}
-                      y1={PAD_T}
-                      x2={hoverSample.sx}
-                      y2={PAD_T + plotH}
-                      stroke="#2563EB"
-                      strokeWidth="0.8"
-                      strokeDasharray="3,3"
-                    />
-                    <circle
-                      cx={hoverSample.sx}
-                      cy={hoverSample.sy}
-                      r="5"
-                      fill="#2563EB"
-                      stroke="#FFFFFF"
-                      strokeWidth="1.5"
-                    />
-                  </g>
-                )}
+                {/* Interactive Crosshair Probe Marker (DOM-driven for 60fps zero-rerender tracking) */}
+                <g ref={hoverGroupRef} style={{ display: 'none' }}>
+                  <line
+                    ref={hoverHLineRef}
+                    x1={PAD_L}
+                    y1={PAD_T}
+                    x2={PAD_L + plotW}
+                    y2={PAD_T}
+                    stroke="#2563EB"
+                    strokeWidth="0.8"
+                    strokeDasharray="3,3"
+                  />
+                  <line
+                    ref={hoverVLineRef}
+                    x1={PAD_L}
+                    y1={PAD_T}
+                    x2={PAD_L}
+                    y2={PAD_T + plotH}
+                    stroke="#2563EB"
+                    strokeWidth="0.8"
+                    strokeDasharray="3,3"
+                  />
+                  <circle
+                    ref={hoverDotRef}
+                    cx={PAD_L}
+                    cy={PAD_T}
+                    r="5"
+                    fill="#2563EB"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.5"
+                  />
+                </g>
               </g>
 
               {/* 10. RIGHT-SIDE NON-OVERLAPPING ENGINEERING CALLOUTS */}
@@ -2352,17 +2395,19 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
               })}
             </svg>
 
-            {/* Live Hover Probe Monospace HUD */}
-            {hoverSample && (
-              <div className="absolute bottom-5 left-5 bg-slate-950/92 text-white px-3.5 py-2 rounded-md text-xs font-mono tabular-nums pointer-events-none flex flex-wrap items-center gap-x-4 gap-y-1">
-                <span>MD: {Math.round(hoverSample.sample.mdFt).toLocaleString()}&apos;</span>
-                <span>TVD: {Math.round(hoverSample.sample.tvdFt).toLocaleString()}&apos;</span>
-                <span>INC: {hoverSample.sample.incDeg.toFixed(1)}°</span>
-                <span>AZI: {hoverSample.sample.aziDeg.toFixed(1)}°</span>
-                <span>VS: {Math.round(hoverSample.sample.vsFt).toLocaleString()}&apos;</span>
-                <span>DLS: {hoverSample.sample.dlsDegPer100Ft.toFixed(2)}°/100&apos;</span>
-              </div>
-            )}
+            {/* Live Hover Probe Monospace HUD (DOM-driven for 60fps smoothness) */}
+            <div
+              ref={hoverHudRef}
+              style={{ display: 'none' }}
+              className="absolute bottom-5 left-5 bg-slate-950/92 text-white px-3.5 py-2 rounded-md text-xs font-mono tabular-nums pointer-events-none flex-wrap items-center gap-x-4 gap-y-1"
+            >
+              <span ref={hoverMdRef} />
+              <span ref={hoverTvdRef} />
+              <span ref={hoverIncRef} />
+              <span ref={hoverAziRef} />
+              <span ref={hoverVsRef} />
+              <span ref={hoverDlsRef} />
+            </div>
           </div>
         </div>
 
@@ -2637,4 +2682,4 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = ({
       </div>
     </div>
   );
-};
+});

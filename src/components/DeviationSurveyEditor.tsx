@@ -495,7 +495,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
           <button
             type="button"
             onClick={syncHeaderFromSurvey}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="w-3 h-3" />
             <span>Sync TD/TVD to Header</span>
@@ -892,7 +892,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => onSurveyApplied?.(Math.max(trajectory.maxIncDeg, stTrajectory?.maxIncDeg ?? 0))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors cursor-pointer"
                   >
                     <span>View ST on Sketch</span>
                   </button>
@@ -904,7 +904,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={addStPerforationQuick}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>ST Perf</span>
@@ -912,7 +912,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={addStBridgePlugQuick}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>ST Bridge Plug</span>
@@ -920,7 +920,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={addParentIsolationBpQuick}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Parent BP Below Window</span>

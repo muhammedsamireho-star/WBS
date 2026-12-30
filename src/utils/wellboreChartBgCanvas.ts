@@ -11,8 +11,8 @@ import { ComputedTrajectory } from './directionalSurvey';
  * PSN box, ESP cylinder, EOT, leader lines, 2-line callouts) aligns pixel-for-pixel
  * with the Christmas tree, casings, cement hatch, rock walls, perforations, and PBTD!
  */
-export const CHART_X_MIN = -42;
-export const CHART_X_MAX = 265;
+export const CHART_X_MIN = -56;
+export const CHART_X_MAX = 325;
 
 export interface ChartAxisScale {
   niceStep: number;
@@ -50,10 +50,10 @@ export function computeChartAxisScale(
 
 export function computeCasingHalfWidths(count: number): number[] {
   if (count <= 0) return [];
-  if (count === 1) return [18];
+  if (count === 1) return [20];
   const arr: number[] = [];
   for (let i = 0; i < count; i++) {
-    arr.push(Math.round(28 - (i / (count - 1)) * 11));
+    arr.push(Math.round(38 - (i / (count - 1)) * 24));
   }
   return arr;
 }
@@ -119,8 +119,8 @@ export function renderWellboreChartBgPng(
   // be individually selected or deleted in Microsoft Excel with ZERO static ghost artifacts!
 
   // 2. Ground / Surface Line at Y = 0 + MD (ft) micro-header matching Program Sketch
-  const groundL = mapX(-36);
-  const groundR = mapX(36);
+  const groundL = mapX(-46);
+  const groundR = mapX(46);
   ctx.strokeStyle = '#0F172A';
   ctx.lineWidth = 3.2;
   ctx.beginPath();

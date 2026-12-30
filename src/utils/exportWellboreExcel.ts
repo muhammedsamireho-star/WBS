@@ -150,7 +150,7 @@ export async function buildWellboreWorkbookBuffer(
     { key: 'a', width: colAWidth },
     { key: 'b', width: colBWidth },
     { key: 'c', width: 27.0 },
-    { key: 'd', width: 30.0 },
+    { key: 'd', width: 38.0 },
     { key: 'e', width: 2.5 },
     { key: 'f', width: 12.5 },
     { key: 'g', width: 12.5 },
@@ -2504,7 +2504,12 @@ export async function exportWellboreSketchExcel(
   const a = document.createElement('a');
   a.href = downloadUrl;
   const safeWell = (model.header.well || 'Well').replace(/[^A-Za-z0-9_-]+/g, '_');
-  a.download = `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`;
+  const isHdSketch = Boolean(
+    sketchOptions?.exactVerticalSketchPng || sketchOptions?.exactDeviatedSketchPng
+  );
+  a.download = isHdSketch
+    ? `Well_${safeWell}_HD_Presentation_Wellbore.xlsx`
+    : `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`;
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();

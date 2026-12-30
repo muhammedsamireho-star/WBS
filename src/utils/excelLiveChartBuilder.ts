@@ -46,6 +46,18 @@ function escXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function escExcelStr(str: string): string {
+  return String(str ?? '').replace(/"/g, '""');
+}
+
+function sanitizeHex6(hex?: string | null, fallback = '0F172A'): string {
+  const cleaned = String(hex ?? '')
+    .trim()
+    .replace(/^#/, '')
+    .toUpperCase();
+  return /^[0-9A-F]{6}$/.test(cleaned) ? cleaned : fallback;
+}
+
 export interface Sheet1TableRowMap {
   sheet1Name: string;
   rkbCell: string; // e.g. 'I8'
@@ -124,6 +136,8 @@ interface ScatterSeriesSpec {
   editableRichLabel?: boolean;
   labelColorHex?: string;
   labelSizePt?: number;
+  subLabelColorHex?: string;
+  subLabelSizePt?: number;
   labelPos?: 'r' | 'l' | 't' | 'b' | 'ctr';
   labelTransparentBg?: boolean;
 }
@@ -147,29 +161,33 @@ function buildScatterSeriesXml(ser: ScatterSeriesSpec, idx: number): string {
     ser.lineAlphaPct !== undefined
       ? `<a:alpha val="${Math.max(5000, Math.min(100000, Math.round(ser.lineAlphaPct * 1000)))}"/>`
       : '';
+  const safeLineHex = sanitizeHex6(ser.lineColorHex, '0F172A');
+  const safeMarkerHex = sanitizeHex6(ser.markerColorHex ?? ser.lineColorHex, '0F172A');
   const spPrXml = ser.noLine
     ? `<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>`
-    : `<c:spPr><a:ln w="${Math.round((ser.lineWidthPt ?? 1.5) * PT_TO_EMU)}" cap="flat"><a:solidFill><a:srgbClr val="${ser.lineColorHex ?? '0F172A'}">${alphaXml}</a:srgbClr></a:solidFill>${
+    : `<c:spPr><a:ln w="${Math.round((ser.lineWidthPt ?? 1.5) * PT_TO_EMU)}" cap="flat"><a:solidFill><a:srgbClr val="${safeLineHex}">${alphaXml}</a:srgbClr></a:solidFill>${
         ser.lineDash && ser.lineDash !== 'solid'
           ? `<a:prstDash val="${ser.lineDash}"/>`
           : ''
       }<a:round/></a:ln></c:spPr>`;
 
   const sym = ser.markerSymbol ?? 'none';
+  const safeMarkerSize = Math.max(2, Math.min(72, Math.round(ser.markerSize ?? 5)));
   const markerBorderXml = ser.markerNoBorder
     ? `<a:ln><a:noFill/></a:ln>`
     : `<a:ln w="6350"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln>`;
   const markerXml =
     sym === 'none'
       ? `<c:marker><c:symbol val="none"/></c:marker>`
-      : `<c:marker><c:symbol val="${sym}"/><c:size val="${ser.markerSize ?? 5}"/><c:spPr><a:solidFill><a:srgbClr val="${
-          ser.markerColorHex ?? ser.lineColorHex ?? '0F172A'
-        }"/></a:solidFill>${markerBorderXml}</c:spPr></c:marker>`;
+      : `<c:marker><c:symbol val="${sym}"/><c:size val="${safeMarkerSize}"/><c:spPr><a:solidFill><a:srgbClr val="${safeMarkerHex}"/></a:solidFill>${markerBorderXml}</c:spPr></c:marker>`;
 
   let dLblsXml = '';
   if (ser.showSerNameLabel) {
-    const lblHex = ser.labelColorHex ?? '0F172A';
+    const lblHex = sanitizeHex6(ser.labelColorHex, '0F172A');
     const sz = Math.round((ser.labelSizePt ?? 9) * 100);
+    const hasSubStyle = ser.subLabelSizePt !== undefined || ser.subLabelColorHex !== undefined;
+    const subHex = sanitizeHex6(ser.subLabelColorHex, '475569');
+    const subSz = Math.round((ser.subLabelSizePt ?? 7.1) * 100);
     const pos = ser.labelPos ?? 'r';
     const algn = pos === 'ctr' ? 'ctr' : 'l';
     const bgFill = ser.labelTransparentBg
@@ -194,15 +212,20 @@ function buildScatterSeriesXml(ser: ScatterSeriesSpec, idx: number): string {
     if (ser.editableRichLabel !== false) {
       const lines = (ser.nameCached || '').split(/\r?\n/);
       const richParagraphs = lines
-        .map(
-          (line) =>
+        .map((line, lineIdx) => {
+          const isSub = lineIdx > 0 && hasSubStyle;
+          const lineSz = isSub ? subSz : sz;
+          const lineBold = isSub ? '0' : '1';
+          const lineHex = isSub ? subHex : lblHex;
+          return (
             `<a:p>` +
-            `<a:pPr algn="${algn}"><a:defRPr sz="${sz}" b="1"><a:solidFill><a:srgbClr val="${lblHex}"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr>` +
+            `<a:pPr algn="${algn}"><a:defRPr sz="${lineSz}" b="${lineBold}"><a:solidFill><a:srgbClr val="${lineHex}"/></a:solidFill><a:latin typeface="Calibri"/></a:defRPr></a:pPr>` +
             (line.length > 0
-              ? `<a:r><a:rPr lang="en-US" sz="${sz}" b="1"><a:solidFill><a:srgbClr val="${lblHex}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${escXml(line)}</a:t></a:r>`
-              : `<a:endParaRPr lang="en-US" sz="${sz}" b="1"><a:solidFill><a:srgbClr val="${lblHex}"/></a:solidFill><a:latin typeface="Calibri"/></a:endParaRPr>`) +
+              ? `<a:r><a:rPr lang="en-US" sz="${lineSz}" b="${lineBold}"><a:solidFill><a:srgbClr val="${lineHex}"/></a:solidFill><a:latin typeface="Calibri"/></a:rPr><a:t>${escXml(line)}</a:t></a:r>`
+              : `<a:endParaRPr lang="en-US" sz="${lineSz}" b="${lineBold}"><a:solidFill><a:srgbClr val="${lineHex}"/></a:solidFill><a:latin typeface="Calibri"/></a:endParaRPr>`) +
             `</a:p>`
-        )
+          );
+        })
         .join('');
       singleDLblXml =
         `<c:dLbl>` +
@@ -525,7 +548,26 @@ export function buildLiveExcelChartsAndDataSheet(
     const cmtSpanVal = Math.max(1, csg.shoeDepthFt - cmtTopVal);
     const hatchCount = Math.max(3, Math.min(52, Math.round((cmtSpanVal / Math.max(1, maxDepthVal)) * 78)));
     const hatchDy = Math.max(25, Math.round(maxDepthVal * 0.0085));
-    const hatchOuter = hw + 3.6;
+    const cmtBandW = idx === 0 ? 4.8 : Math.min(4.8, Math.max(2.8, (prevHw - hw) * 0.68));
+    const hatchOuter = hw + cmtBandW;
+    const cmtMidX = Number((hw + cmtBandW * 0.52).toFixed(2));
+    const cmtBandPt = Number(Math.max(5.5, Math.min(9.2, cmtBandW * 1.85)).toFixed(1));
+
+    // Soft semi-transparent CAD cement band fill behind diagonal hatch strokes
+    [-1, 1].forEach((side) => {
+      pushSeries(
+        [
+          { x: side * cmtMidX, y: { formula: liveCsgY(cmtTopExpr), result: cmtTopVal } },
+          { x: side * cmtMidX, y: { formula: liveCsgY(shoeExpr), result: csg.shoeDepthFt } },
+        ],
+        {
+          nameCached: `${csg.size} Cement Band ${side < 0 ? 'L' : 'R'}`,
+          lineColorHex: 'E2E8F0',
+          lineAlphaPct: 55,
+          lineWidthPt: cmtBandPt,
+        }
+      );
+    });
 
     // Crisp 45-degree LIVE diagonal cement hatching (////) outside casing walls (matches Program Sketch!)
     [-1, 1].forEach((side) => {
@@ -549,7 +591,7 @@ export function buildLiveExcelChartsAndDataSheet(
         pushSeries(hatchPts, {
           nameCached: `${csg.size} Cement Hatch ${side < 0 ? 'L' : 'R'}`,
           lineColorHex: '94A3B8',
-          lineWidthPt: 0.75,
+          lineWidthPt: 0.7,
         });
       }
     });
@@ -619,14 +661,17 @@ export function buildLiveExcelChartsAndDataSheet(
     }
   });
 
-  // Live TD Bottom Cap (follows live MaxDepth B2!)
+  // Live TD Bottom Cap (follows live MaxDepth B2; never overlaps casing/liner shoe wedges when TD <= deepest shoe)
+  const deepestShoeVal = sortedCsgIdx.reduce((m, c) => Math.max(m, c.shoeDepthFt), 0);
   const deepestCapHw = ohSections.length > 0 ? ohSections[ohSections.length - 1].hw : prodHw;
+  const tdBelowDeepestShoe = maxDepthVal > deepestShoeVal + 15;
+  const tdCapHalfX = tdBelowDeepestShoe ? deepestCapHw + 6.5 : Math.max(6, prodHw - 1.5);
   pushSeries(
     [
-      { x: -(deepestCapHw + 6.5), y: { formula: 'B2', result: maxDepthVal } },
-      { x: deepestCapHw + 6.5, y: { formula: 'B2', result: maxDepthVal } },
+      { x: -tdCapHalfX, y: { formula: 'B2', result: maxDepthVal } },
+      { x: tdCapHalfX, y: { formula: 'B2', result: maxDepthVal } },
     ],
-    { nameCached: 'TD Bottom Cap', lineColorHex: '0F172A', lineWidthPt: 2.8 }
+    { nameCached: 'TD Bottom Cap', lineColorHex: '0F172A', lineWidthPt: tdBelowDeepestShoe ? 2.6 : 2.1 }
   );
 
   // Helper: Resolve actual enclosing casing half-width at any MD (matches app ProposedWellboreSketch!)
@@ -712,9 +757,11 @@ export function buildLiveExcelChartsAndDataSheet(
   });
 
   const barrierVisAnchorByRow = new Map<number, { expr: string; val: number }>();
-  const plugH = Math.max(46, Math.min(82, Math.round(maxDepthVal * 0.0068)));
-  const plugHalf = Math.round(plugH / 2);
-  const plugPerfClearFt = plugHalf + dartStep + dartHalfH + Math.max(70, Math.round(maxDepthVal * 0.01));
+  // Proportional visual plug heights for deep 15,000–25,000 ft wells (no hard 82 ft cap!)
+  const cementPlugMinH = Math.max(90, Math.round(maxDepthVal * 0.015));
+  const bridgePlugH = Math.max(60, Math.round(maxDepthVal * 0.008));
+  const bridgePlugHalf = Math.round(bridgePlugH / 2);
+  const plugPerfClearFt = bridgePlugHalf + dartStep + dartHalfH + Math.max(70, Math.round(maxDepthVal * 0.01));
 
   map.barrierRows.forEach((br) => {
     const topExpr = `${S1}!I${br.row}`;
@@ -726,12 +773,29 @@ export function buildLiveExcelChartsAndDataSheet(
 
     if (br.kind === 'cement_plug') {
       const hasBot = br.bottomDepthFt > br.topDepthFt;
-      const botExpr = `IF(AND(ISNUMBER(${botCellExpr}),${botCellExpr}>${topExpr}),${botCellExpr},${topExpr}+${plugH * 2})`;
-      const botVal = hasBot ? br.bottomDepthFt : br.topDepthFt + plugH * 2;
+      const botExpr = `IF(AND(ISNUMBER(${botCellExpr}),${botCellExpr}>${topExpr}),MAX(${botCellExpr},${topExpr}+${cementPlugMinH}),${topExpr}+${cementPlugMinH})`;
+      const botVal = hasBot
+        ? Math.max(br.bottomDepthFt, br.topDepthFt + cementPlugMinH)
+        : br.topDepthFt + cementPlugMinH;
       const midExpr = `(${topExpr}+${botExpr})/2`;
       const midVal = (br.topDepthFt + botVal) / 2;
       barrierVisAnchorByRow.set(br.row, { expr: midExpr, val: midVal });
 
+      // Shaded cement plug body fill (3 horizontal bands for clean CAD coverage across any plug height)
+      const fillPts: CoordPoint[] = [];
+      [0.24, 0.5, 0.76].forEach((frac, fIdx) => {
+        const yExpr = `(${topExpr})+(${botExpr}-(${topExpr}))*${frac}`;
+        const yVal = br.topDepthFt + (botVal - br.topDepthFt) * frac;
+        if (fIdx > 0) fillPts.push({ x: null, y: null });
+        fillPts.push({ x: -barHalf + 0.6, y: { formula: liveBrY(yExpr), result: yVal } });
+        fillPts.push({ x: barHalf - 0.6, y: { formula: liveBrY(yExpr), result: yVal } });
+      });
+      pushSeries(fillPts, {
+        nameCached: `Plug Fill ${br.label}`,
+        lineColorHex: 'CBD5E1',
+        lineAlphaPct: 72,
+        lineWidthPt: 5.2,
+      });
       pushSeries(
         [
           { x: -barHalf, y: { formula: liveBrY(topExpr), result: br.topDepthFt } },
@@ -759,7 +823,7 @@ export function buildLiveExcelChartsAndDataSheet(
       return;
     }
 
-    // Bridge Plug / Retainer: sleek proportional height + LIVE automatic clearance from nearby perforations
+    // Bridge Plug / Retainer: proportional visual height + LIVE automatic clearance from nearby perforations
     let nextPf: (typeof map.perfRows)[number] | null = null;
     let prevPf: (typeof map.perfRows)[number] | null = null;
     map.perfRows.forEach((pf) => {
@@ -794,18 +858,18 @@ export function buildLiveExcelChartsAndDataSheet(
 
     barrierVisAnchorByRow.set(br.row, { expr: centerExpr, val: centerVal });
 
-    const pTopExpr = `${centerExpr}-${plugHalf}`;
-    const pBotExpr = `${centerExpr}+${plugHalf}`;
-    const pTopVal = centerVal - plugHalf;
-    const pBotVal = centerVal + plugHalf;
+    const pTopExpr = `${centerExpr}-${bridgePlugHalf}`;
+    const pBotExpr = `${centerExpr}+${bridgePlugHalf}`;
+    const pTopVal = centerVal - bridgePlugHalf;
+    const pBotVal = centerVal + bridgePlugHalf;
 
-    // Sleek translucent fill + outer steel plug box + crisp cross-hatch X inside bridge plug
+    // Shaded translucent steel body fill + outer plug box + crisp cross-hatch X inside bridge plug
     pushSeries(
       [
         { x: -barHalf + 0.6, y: { formula: liveBrY(centerExpr), result: centerVal } },
         { x: barHalf - 0.6, y: { formula: liveBrY(centerExpr), result: centerVal } },
       ],
-      { nameCached: `Plug Fill ${br.label}`, lineColorHex: 'CBD5E1', lineAlphaPct: 82, lineWidthPt: 3.8 }
+      { nameCached: `Plug Fill ${br.label}`, lineColorHex: 'CBD5E1', lineAlphaPct: 80, lineWidthPt: 5.5 }
     );
     pushSeries(
       [
@@ -1692,10 +1756,11 @@ export function buildLiveExcelChartsAndDataSheet(
     }
   });
 
-  // Live EOT Crisp Blue End-of-Tubing Cap Tick (Anchored cleanly at the visual bottom of the string!)
+  // Live EOT Crisp Blue End-of-Tubing Cap Tick (Hidden when no downhole tubing/components exist beyond RKB datum!)
+  const hasDownholeString = map.tubingRows.some((t) => t.kind !== 'datum');
   const eotVisFormula = lastBodyVisInfo ? lastBodyVisInfo.botRef : 'B5';
   const eotVisVal = lastBodyVisInfo ? lastBodyVisInfo.visBotVal : model.eotFt;
-  if (model.eotFt > 0) {
+  if (hasDownholeString && model.eotFt > 0) {
     pushSeries(
       [
         { x: -7.5, y: { formula: eotVisFormula, result: eotVisVal } },
@@ -1795,11 +1860,17 @@ export function buildLiveExcelChartsAndDataSheet(
       : 'CSG Shoe';
     const l1F = `${S1}!F${csg.row}&" ${shortTag} @ "&TEXT(${S1}!J${csg.row},"#,##0")&"' MD"`;
     const l1C = `${csg.size} ${shortTag} @ ${csg.shoeDepthFt.toLocaleString()}' MD`;
-    const l2F = `${S1}!G${csg.row}&" ppf · "&${S1}!I${csg.row}&" · "&${S1}!K${csg.row}`;
-    const l2C = `${csg.weightPpf} ppf · ${csg.grade} · ${runInfo.displayTop}`;
+    const cleanTopF = runInfo.isLiner
+      ? `TRIM(SUBSTITUTE(${S1}!K${csg.row},"(Liner)",""))`
+      : `${S1}!K${csg.row}`;
+    const cleanTopC = runInfo.isLiner
+      ? runInfo.displayTop.replace(/\s*\(Liner\)/gi, '').trim()
+      : runInfo.displayTop;
+    const l2F = `${S1}!G${csg.row}&" ppf · "&${S1}!I${csg.row}&" · "&${cleanTopF}`;
+    const l2C = `${csg.weightPpf} ppf · ${csg.grade} · ${cleanTopC}`;
     liveCallouts.push({
       elementTag: `${csg.size} ${shortTag}`,
-      anchorX: hw + 3.8,
+      anchorX: Math.min(42.5, hw + 3.8),
       anchorYFormula: `IF(${csgHidden},0,${S1}!J${csg.row})`,
       anchorYVal: csg.shoeDepthFt,
       line1Formula: l1F,
@@ -1927,7 +1998,7 @@ export function buildLiveExcelChartsAndDataSheet(
         ? `TEXT(${S1}!${map.rodQtyTotalCell},"#,##0")&" rods · "&TEXT(${S1}!${map.rodLenTotalCell},"#,##0")&"'"`
         : map.rodLenTotalCell
         ? `TEXT(${S1}!${map.rodLenTotalCell},"#,##0")&"'"`
-        : `"${rodSummaryClean}"`;
+        : `"${escExcelStr(rodSummaryClean)}"`;
     const psnHidden = `OR(${S1}!K${psnSrpChartRow.row}="",${S1}!K${psnSrpChartRow.row}<=0)`;
 
     const rodL1 = 'Sucker Rod String (API 11B)';
@@ -1939,14 +2010,14 @@ export function buildLiveExcelChartsAndDataSheet(
       line1Cached: rodL1,
       line2Formula: liveRodFormula,
       line2Cached: rodSummaryClean,
-      textFormula: `"${rodL1}"&CHAR(10)&${liveRodFormula}`,
+      textFormula: `"${escExcelStr(rodL1)}"&CHAR(10)&${liveRodFormula}`,
       textCached: `${rodL1}\n${rodSummaryClean}`,
       colorHex: '5B21B6',
       hiddenFormula: psnHidden,
     });
 
     const srpL1 = 'SRP Insert Pump';
-    const srpL2F = `"Seated @ ${psnItemTag} ("&TEXT(${S1}!L${psnSrpChartRow.row},"#,##0")&"' MD)"`;
+    const srpL2F = `"Seated @ ${escExcelStr(psnItemTag)} ("&TEXT(${S1}!L${psnSrpChartRow.row},"#,##0")&"' MD)"`;
     const srpL2C = `Seated @ ${psnItemTag} (${Math.round(psnSrp.targetPsn.topDepthFt).toLocaleString()}' MD)`;
     liveCallouts.push({
       elementTag: 'SRP Insert Pump',
@@ -1963,8 +2034,8 @@ export function buildLiveExcelChartsAndDataSheet(
     });
   }
 
-  // 5. Live EOT (1-line bold blue — clean integer format when whole ft!)
-  if (model.eotFt > 0) {
+  // 5. Live EOT (Hidden completely when well has no tubing/downhole components beyond RKB datum!)
+  if (hasDownholeString && model.eotFt > 0) {
     const eotL1F = `"EOT @ "&${cleanNumF(`${S1}!L${map.eotRow}`)}&"' MD"`;
     const eotL1C = `EOT @ ${model.eotFt.toLocaleString(undefined, { maximumFractionDigits: 2 })}' MD`;
     liveCallouts.push({
@@ -1993,13 +2064,13 @@ export function buildLiveExcelChartsAndDataSheet(
       const pfHidden = `OR(${S1}!I${primary.row}="",${S1}!J${primary.row}<=0)`;
       const midF = `IF(${pfHidden},0,(${S1}!I${primary.row}+${S1}!J${primary.row})/2)`;
       const statusSuffix = pal.isIsolated ? '' : ` (${pal.badgeText})`;
-      const l1F = `"Zone ${zg.code}: "&${S1}!H${primary.row}`;
+      const l1F = `"Zone ${escExcelStr(zg.code)}: "&${S1}!H${primary.row}`;
       const l1C = `Zone ${zg.code}: ${primary.zone}`;
-      const l2F = `TEXT(${S1}!I${primary.row},"#,##0")&"'-"&TEXT(${S1}!J${primary.row},"#,##0")&"' · "&TEXT(${S1}!K${primary.row},"#,##0")&"'${statusSuffix}"`;
+      const l2F = `TEXT(${S1}!I${primary.row},"#,##0")&"'-"&TEXT(${S1}!J${primary.row},"#,##0")&"' · "&TEXT(${S1}!K${primary.row},"#,##0")&"'${escExcelStr(statusSuffix)}"`;
       const l2C = `${primary.fromFt.toLocaleString()}'-${primary.toFt.toLocaleString()}' · ${primary.intervalFt}'${statusSuffix}`;
       liveCallouts.push({
         elementTag: `Zone ${zg.code} Perf`,
-        anchorX: pfHw + 7,
+        anchorX: Math.min(42.5, pfHw + 7),
         anchorYFormula: midF,
         anchorYVal: (primary.fromFt + primary.toFt) / 2,
         line1Formula: l1F,
@@ -2056,7 +2127,7 @@ export function buildLiveExcelChartsAndDataSheet(
 
     liveCallouts.push({
       elementTag: `${zoneName.slice(0, 14)} Perfs`,
-      anchorX: pfHw + 7,
+      anchorX: Math.min(42.5, pfHw + 7),
       anchorYFormula: liveMidExpr,
       anchorYVal: midDepth,
       line1Formula: liveHeaderExpr,
@@ -2189,39 +2260,40 @@ export function buildLiveExcelChartsAndDataSheet(
     };
   }
 
-  // Push crisp 4-point CAD elbow leaders + colored anchor dots + directly mouse-editable rich-text labels!
+  // Push crisp 4-point CAD elbow leaders + micro anchor dots + executive 2-tier mouse-editable rich-text labels!
   liveCallouts.forEach((co, idx) => {
     const r = coStartR + idx;
     const finalY = finalLabelYs[idx];
     const startYExpr = co.hiddenFormula ? `IF(${co.hiddenFormula},NA(),I${r})` : `I${r}`;
     const endYExpr = co.hiddenFormula ? `IF(${co.hiddenFormula},NA(),N${r})` : `N${r}`;
+    const safeAnchorX = Math.min(42.5, co.anchorX);
     pushSeries(
       [
-        { x: co.anchorX, y: { formula: startYExpr, result: rawVals[idx] } },
-        { x: 34, y: { formula: startYExpr, result: rawVals[idx] } },
-        { x: 42, y: { formula: endYExpr, result: finalY } },
-        { x: 48.5, y: { formula: endYExpr, result: finalY } },
+        { x: safeAnchorX, y: { formula: startYExpr, result: rawVals[idx] } },
+        { x: 44, y: { formula: startYExpr, result: rawVals[idx] } },
+        { x: 52, y: { formula: endYExpr, result: finalY } },
+        { x: 58, y: { formula: endYExpr, result: finalY } },
       ],
       {
         nameCached: `Leader ${idx}`,
         lineColorHex: co.colorHex,
-        lineWidthPt: 0.95,
+        lineWidthPt: 0.75,
       }
     );
-    // Crisp colored anchor dot right on the tool/pipe/casing edge (matches Program Sketch!)
+    // Crisp CAD micro anchor dot right on the tool/pipe/casing edge (OOXML ST_MarkerSize requires integer >= 2)
     pushSeries(
-      [{ x: co.anchorX, y: { formula: startYExpr, result: rawVals[idx] } }],
+      [{ x: safeAnchorX, y: { formula: startYExpr, result: rawVals[idx] } }],
       {
         nameCached: `Dot ${idx}`,
         noLine: true,
         markerSymbol: 'circle',
-        markerSize: 4,
+        markerSize: 3,
         markerColorHex: co.colorHex,
         markerNoBorder: true,
       }
     );
     pushSeries(
-      [{ x: 49, y: { formula: endYExpr, result: finalY } }],
+      [{ x: 59, y: { formula: endYExpr, result: finalY } }],
       {
         nameCached: co.textCached,
         noLine: true,
@@ -2229,7 +2301,9 @@ export function buildLiveExcelChartsAndDataSheet(
         showSerNameLabel: true,
         editableRichLabel: true,
         labelColorHex: co.colorHex,
-        labelSizePt: 8.4,
+        labelSizePt: 8.2,
+        subLabelColorHex: '475569',
+        subLabelSizePt: 7.1,
         labelPos: 'r',
         labelTransparentBg: true,
       }
@@ -2250,7 +2324,7 @@ export function buildLiveExcelChartsAndDataSheet(
     `<c:chart>` +
     `<c:autoTitleDeleted val="1"/>` +
     `<c:plotArea>` +
-    `<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.115"/><c:y val="0.015"/><c:w val="0.875"/><c:h val="0.965"/></c:manualLayout></c:layout>` +
+    `<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.175"/><c:y val="0.015"/><c:w val="0.805"/><c:h val="0.965"/></c:manualLayout></c:layout>` +
     `<c:scatterChart>` +
     `<c:scatterStyle val="lineMarker"/>` +
     `<c:varyColors val="0"/>` +
@@ -2273,7 +2347,7 @@ export function buildLiveExcelChartsAndDataSheet(
     `<c:numFmt formatCode="#,##0&quot;'&quot;;&quot;&quot;;0&quot;'&quot;" sourceLinked="0"/>` +
     `<c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>` +
     `<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr>` +
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Consolas"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` +
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="750" b="1"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Consolas"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` +
     `<c:crossAx val="${xAxId1}"/><c:crosses val="min"/><c:crossBetween val="midCat"/>` +
     `<c:majorUnit val="${niceStep}"/>` +
     `</c:valAx>` +

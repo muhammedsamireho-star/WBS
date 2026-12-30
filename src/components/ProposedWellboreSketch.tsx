@@ -83,6 +83,8 @@ import {
   exportWellboreImage,
   exportWellborePdf,
   exportWellboreWordDocx,
+  renderSvgElementToImage,
+  renderSvgRegionToPngBytes,
 } from '../utils/exportMultiFormat';
 import { exportStandaloneEditableHtml } from '../utils/exportEditableHtml';
 import {
@@ -290,6 +292,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const [showManual, setShowManual] = useState(false);
   const [showApiCatalog, setShowApiCatalog] = useState(false);
   const [showSavedMenu, setShowSavedMenu] = useState(false);
+  const [showExcelMenu, setShowExcelMenu] = useState(false);
   const [showImageMenu, setShowImageMenu] = useState(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -335,7 +338,19 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const panOriginRef = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
-  const [probeMdFt, setProbeMdFt] = useState<number | null>(null);
+  const probeBadgeRef = useRef<HTMLSpanElement | null>(null);
+  const probeTextRef = useRef<HTMLSpanElement | null>(null);
+  const setCursorProbeMd = (md: number | null) => {
+    const badge = probeBadgeRef.current;
+    const label = probeTextRef.current;
+    if (!badge || !label) return;
+    if (md === null) {
+      badge.style.display = 'none';
+    } else {
+      label.textContent = `Cursor Depth: ${md.toLocaleString()}' MD`;
+      badge.style.display = 'inline-flex';
+    }
+  };
 
   const integrityReport = useMemo(
     () => evaluateWellboreIntegrity(computed, trajectory),
@@ -926,8 +941,14 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       });
     }
 
-    // Perforations — group contiguous intervals sharing the SAME zone name with clean sequential A/B/C/D/E IDs
-    const perfDisp = buildPerfDisplayGroups(computed.perforations, computed.barriers);
+    // Perforations (parent hole only — ST-1 perforations carry their own inline labels along the sidetrack leg)
+    const parentPerfs = computed.perforations.filter(
+      (p) => !isItemOnSidetrack(p.branch, activeSidetrack)
+    );
+    const parentBarriers = computed.barriers.filter(
+      (b) => !isItemOnSidetrack(b.branch, activeSidetrack)
+    );
+    const perfDisp = buildPerfDisplayGroups(parentPerfs, parentBarriers);
     perfDisp.zoneGroups.forEach((zGroup, gIdx) => {
       const sortedGroup = [...zGroup.items].sort((a, b) => a.fromFt - b.fromFt);
       const primary = sortedGroup[0];
@@ -987,8 +1008,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       });
     });
 
-    // Downhole Barriers & Plugs
-    computed.barriers.forEach((bar) => {
+    // Downhole Barriers & Plugs (parent hole only — ST-1 plugs render directly on the curved sidetrack leg)
+    parentBarriers.forEach((bar) => {
       const barAnchorDepth =
         bar.kind === 'cement_plug' && bar.bottomDepthFt > bar.topDepthFt
           ? (bar.topDepthFt + bar.bottomDepthFt) / 2
@@ -1088,7 +1109,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [computed, sortedCasings, casingHalfWidths, stringLayout, maxDepthFt, prodHw, plotH, bottomY, trajectory.tdTvdFt]);
+  }, [computed, activeSidetrack, sortedCasings, casingHalfWidths, stringLayout, maxDepthFt, prodHw, plotH, bottomY, trajectory.tdTvdFt]);
 
   const depthTicks = useMemo(() => {
     const step = maxDepthFt <= 4500 ? 500 : 1000;
@@ -1526,15 +1547,61 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   };
 
   const handleDownloadExcel = async () => {
+    setShowExcelMenu(false);
     setBusyExport('excel');
     try {
       const url = await exportWellboreSketchExcel(computed, logoDataUrl, trajectory);
       const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
-      notifyExport('Classic Excel (.xlsx)', `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`, url);
+      notifyExport('Excel Live Editable (.xlsx)', `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`, url);
     } catch (err) {
       console.error('Excel export failed:', err);
-      setSaveToast('Excel export failed — retry');
-      window.setTimeout(() => setSaveToast(null), 3000);
+      showToast('Excel export failed — retry', 3000);
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
+  const handleDownloadExcelHd = async () => {
+    setShowExcelMenu(false);
+    setBusyExport('excel');
+    try {
+      let exactVerticalSketchPng: { bytes: Uint8Array; width: number; height: number } | undefined;
+      let exactDeviatedSketchPng: { bytes: Uint8Array; width: number; height: number } | undefined;
+
+      if (svgRef.current) {
+        exactVerticalSketchPng = await renderSvgRegionToPngBytes(
+          svgRef.current,
+          {
+            x: 25,
+            y: 184,
+            width: 415,
+            height: Math.max(400, footerLineY - 184),
+          },
+          3
+        );
+      }
+      if (deviatedSvgRef.current) {
+        const devImg = await renderSvgElementToImage(deviatedSvgRef.current, 2.5, 'image/png');
+        exactDeviatedSketchPng = {
+          bytes: devImg.bytes,
+          width: devImg.width,
+          height: devImg.height,
+        };
+      }
+
+      const url = await exportWellboreSketchExcel(computed, logoDataUrl, trajectory, {
+        exactVerticalSketchPng,
+        exactDeviatedSketchPng,
+      });
+      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      notifyExport(
+        'Excel HD Presentation (.xlsx)',
+        `Well_${safeWell}_HD_Presentation_Wellbore.xlsx`,
+        url
+      );
+    } catch (err) {
+      console.error('Excel HD export failed:', err);
+      showToast('Excel HD export failed — retry', 3000);
     } finally {
       setBusyExport(null);
     }
@@ -1695,7 +1762,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               type="button"
               onClick={() => void handleGoogleSignOut()}
               title={`Signed in as ${cloudUser.email ?? cloudUser.displayName ?? 'Engineer'} (Cloud Sync Active)`}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
             >
               <Cloud className="w-3.5 h-3.5" />
               <span className="max-w-[110px] truncate">
@@ -1948,17 +2015,63 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             <span>{busyExport === 'html' ? 'Saving HTML...' : 'Editable HTML'}</span>
           </button>
 
-          {/* 2. Classic Editable Excel (.xlsx) */}
-          <button
-            type="button"
-            onClick={handleDownloadExcel}
-            disabled={busyExport !== null}
-            title="Export classic formula-linked editable Excel workbook (.xlsx)"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-emerald-800 hover:bg-emerald-900 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>{busyExport === 'excel' ? 'Building...' : 'Excel (.xlsx)'}</span>
-          </button>
+          {/* 2. Excel (.xlsx): Default Live Editable + Dropdown for HD Presentation Sketch */}
+          <div className="relative inline-flex items-stretch shrink-0">
+            <button
+              type="button"
+              onClick={handleDownloadExcel}
+              disabled={busyExport !== null}
+              title="Export formula-linked Excel (Live Editable) workbook (.xlsx)"
+              className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-2 text-xs font-semibold rounded-l-md bg-emerald-800 hover:bg-emerald-900 text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{busyExport === 'excel' ? 'Building...' : 'Excel (.xlsx)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowImageMenu(false);
+                setShowExcelMenu((v) => !v);
+              }}
+              disabled={busyExport !== null}
+              aria-label="Excel export options"
+              aria-expanded={showExcelMenu}
+              title="More Excel export modes (Live Editable / HD Presentation Sketch)"
+              className="inline-flex items-center px-2 py-2 text-xs font-semibold rounded-r-md border-l border-emerald-700 bg-emerald-800 hover:bg-emerald-900 text-white transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <span>▾</span>
+            </button>
+            {showExcelMenu && (
+              <div className="absolute right-0 top-10 z-30 w-60 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1.5 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadExcel}
+                  className="w-full text-left flex items-start gap-2 px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Excel (Live Editable)</div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      Formula-linked chart &amp; mouse-editable labels
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadExcelHd}
+                  className="w-full text-left flex items-start gap-2 px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Excel (HD Presentation Sketch)</div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      300-DPI crisp sketch + live engineering tables
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* 3. Native A4 PDF Report (.pdf) */}
           <button
@@ -1988,7 +2101,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           <div className="relative">
             <button
               type="button"
-              onClick={() => setShowImageMenu((v) => !v)}
+              onClick={() => {
+                setShowExcelMenu(false);
+                setShowImageMenu((v) => !v);
+              }}
               disabled={busyExport !== null}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
@@ -2116,16 +2232,19 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 ·
               </span>
               <span>Click any text label on the sketch to edit it directly · Click symbols to jump to row</span>
-              {probeMdFt !== null && (
-                <>
-                  <span aria-hidden="true" className="text-slate-400">
-                    ·
-                  </span>
-                  <span className="font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-400">
-                    Cursor Depth: {probeMdFt.toLocaleString()}&apos; MD
-                  </span>
-                </>
-              )}
+              <span
+                ref={probeBadgeRef}
+                style={{ display: 'none' }}
+                className="items-center gap-2"
+              >
+                <span aria-hidden="true" className="text-slate-400">
+                  ·
+                </span>
+                <span
+                  ref={probeTextRef}
+                  className="font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-400"
+                />
+              </span>
             </div>
 
             <div className="flex items-center gap-1">
@@ -2134,7 +2253,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 onClick={() => handleZoomStep(-0.25)}
                 disabled={zoom <= 0.5}
                 aria-label="Zoom out"
-                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
@@ -2146,7 +2265,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 onClick={() => handleZoomStep(0.25)}
                 disabled={zoom >= 3}
                 aria-label="Zoom in"
-                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
@@ -2154,7 +2273,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 type="button"
                 onClick={() => setZoom(1.5)}
                 aria-label="Inspect 150 percent"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
               >
                 <Maximize2 className="w-3 h-3" />
                 <span>150%</span>
@@ -2164,7 +2283,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 onClick={handleResetViewport}
                 disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
                 aria-label="Reset zoom and pan"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Fit</span>
@@ -2193,7 +2312,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                           handleSelectSketchElement(editingCallout.category!, editingCallout.hoverKey!);
                           setEditingCallout(null);
                         }}
-                        className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+                        className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
                       >
                         Edit Data Row
                       </button>
@@ -2201,14 +2320,14 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   <button
                     type="button"
                     onClick={() => handleResetCalloutOverride(editingCallout.id)}
-                    className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
                   >
                     Reset Auto
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingCallout(null)}
-                    className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
+                    className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -2276,7 +2395,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             onPointerUp={handleViewportPointerUp}
             onPointerLeave={() => {
               handleViewportPointerUp();
-              setProbeMdFt(null);
+              setCursorProbeMd(null);
             }}
             onWheel={(e) => {
               if (e.ctrlKey || e.metaKey) {
@@ -2308,9 +2427,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   const svgY = ((e.clientY - rect.top) / rect.height) * svgH;
                   if (svgY >= TOP_Y && svgY <= bottomY) {
                     const md = Math.round(((svgY - TOP_Y) / plotH) * maxDepthFt);
-                    setProbeMdFt(md);
+                    setCursorProbeMd(md);
                   } else {
-                    setProbeMdFt(null);
+                    setCursorProbeMd(null);
                   }
                 }}
               >
