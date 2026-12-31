@@ -3088,7 +3088,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       {showManual && <CompletionManualCatalog />}
 
       {/* Live API 5CT / 5C3 Mechanical Integrity Verification Ribbon */}
-      <EngineeringIntegrityPanel report={integrityReport} />
+      <EngineeringIntegrityPanel report={integrityReport} computed={computed} />
 
       {/* 4-Step Live Completion, Survey, Casing & Pump Editor */}
       {showEditor && (

@@ -29,6 +29,7 @@ import {
   resolveToolDriftIdIn,
 } from '../data/oilfieldCatalog';
 import { ComputedTrajectory } from './directionalSurvey';
+import { computeWellboreVolumes } from './wellboreVolumeEngine';
 
 export interface RasterizedImage {
   dataUrl: string;
@@ -694,6 +695,76 @@ export function buildWellborePdfDocument(
           fillRgb: [241, 245, 249] as [number, number, number],
           textRgb: [29, 78, 216] as [number, number, number],
           bold: true,
+        },
+      ]
+    );
+  }
+
+  // Compact Halliburton 1029.4 Wellbore Capacity & Volumes Summary (Surface -> PBTD)
+  const pdfVol = computeWellboreVolumes(model, 'pbtd');
+  if (pdfVol.bottomMdFt > 0) {
+    drawSectionTitle(
+      `Wellbore Capacity & Volumes — 0' → ${pdfVol.bottomLabel} (${Math.round(pdfVol.bottomMdFt).toLocaleString()}' MD · Halliburton 1029.4)`
+    );
+    const annDetail =
+      pdfVol.packerDepthFt !== null
+        ? `Above Pkr (${Math.round(pdfVol.packerDepthFt).toLocaleString()}'): ${pdfVol.annulusAbovePackerBbl.toFixed(1)} · Below: ${pdfVol.annulusBelowPackerBbl.toFixed(1)} bbl`
+        : 'Full Casing–Tubing Annulus';
+    drawTable(
+      ['Fluid Region / Basis', 'bbl', 'm³', 'gal', 'Depth / Notes'],
+      [62, 24, 22, 26, 56],
+      [
+        {
+          cells: [
+            'Tubing Capacity',
+            pdfVol.tubingCapacityBbl.toFixed(2),
+            pdfVol.tubingCapacityM3.toFixed(2),
+            Math.round(pdfVol.tubingCapacityGal).toLocaleString(),
+            `0' → EOT ${Math.round(pdfVol.eotFt).toLocaleString()}' MD`,
+          ],
+        },
+        {
+          cells: [
+            'Annular Volume',
+            pdfVol.annulusTotalBbl.toFixed(2),
+            pdfVol.annulusTotalM3.toFixed(2),
+            Math.round(pdfVol.annulusTotalGal).toLocaleString(),
+            annDetail,
+          ],
+        },
+        {
+          cells: [
+            `Below EOT → ${pdfVol.bottomLabel}`,
+            pdfVol.belowEotCapacityBbl.toFixed(2),
+            pdfVol.belowEotCapacityM3.toFixed(2),
+            Math.round(pdfVol.belowEotCapacityGal).toLocaleString(),
+            `${Math.round(pdfVol.eotFt).toLocaleString()}' → ${Math.round(pdfVol.bottomMdFt).toLocaleString()}' MD`,
+          ],
+        },
+        {
+          cells: [
+            'Total Active Capacity (With String)',
+            pdfVol.totalActiveCapacityBbl.toFixed(2),
+            pdfVol.totalActiveCapacityM3.toFixed(2),
+            Math.round(pdfVol.totalActiveCapacityGal).toLocaleString(),
+            pdfVol.effectiveBarrierTopFt !== null
+              ? `Barrier @ ${Math.round(pdfVol.effectiveBarrierTopFt).toLocaleString()}' MD`
+              : `0' → ${Math.round(pdfVol.bottomMdFt).toLocaleString()}' MD`,
+          ],
+          fillRgb: [240, 253, 250] as [number, number, number],
+          textRgb: [15, 118, 110] as [number, number, number],
+          accentHex: '0F766E',
+          bold: true,
+        },
+        {
+          cells: [
+            'Total Empty Hole (Without String)',
+            pdfVol.totalEmptyCapacityBbl.toFixed(2),
+            pdfVol.totalEmptyCapacityM3.toFixed(2),
+            Math.round(pdfVol.totalEmptyCapacityGal).toLocaleString(),
+            `Steel Disp: ${pdfVol.steelDisplacementBbl.toFixed(2)} bbl (${pdfVol.steelDisplacementM3.toFixed(2)} m³)`,
+          ],
+          fillRgb: [248, 250, 252] as [number, number, number],
         },
       ]
     );
@@ -1416,6 +1487,112 @@ export function buildWellboreWordDocument(
                 align: AlignmentType.CENTER,
               }),
             ],
+          }),
+        ],
+      })
+    );
+  }
+
+  // Compact Halliburton 1029.4 Wellbore Capacity & Volumes Summary (Word .docx)
+  const wordVol = computeWellboreVolumes(model, 'pbtd');
+  if (wordVol.bottomMdFt > 0) {
+    const annNoteWord =
+      wordVol.packerDepthFt !== null
+        ? `Above Pkr (${Math.round(wordVol.packerDepthFt).toLocaleString()}'): ${wordVol.annulusAbovePackerBbl.toFixed(1)} · Below: ${wordVol.annulusBelowPackerBbl.toFixed(1)} bbl`
+        : 'Full Casing–Tubing Annulus';
+    children.push(
+      makeSectionHeading(
+        `Wellbore Capacity & Volumes — 0' → ${wordVol.bottomLabel} (${Math.round(wordVol.bottomMdFt).toLocaleString()}' MD · Halliburton 1029.4)`
+      )
+    );
+    const wordVolRows: {
+      label: string;
+      bbl: string;
+      m3: string;
+      gal: string;
+      note: string;
+      highlight?: boolean;
+    }[] = [
+      {
+        label: 'Tubing Capacity',
+        bbl: wordVol.tubingCapacityBbl.toFixed(2),
+        m3: wordVol.tubingCapacityM3.toFixed(2),
+        gal: Math.round(wordVol.tubingCapacityGal).toLocaleString(),
+        note: `0' → EOT ${Math.round(wordVol.eotFt).toLocaleString()}' MD`,
+      },
+      {
+        label: 'Annular Volume',
+        bbl: wordVol.annulusTotalBbl.toFixed(2),
+        m3: wordVol.annulusTotalM3.toFixed(2),
+        gal: Math.round(wordVol.annulusTotalGal).toLocaleString(),
+        note: annNoteWord,
+      },
+      {
+        label: `Below EOT → ${wordVol.bottomLabel}`,
+        bbl: wordVol.belowEotCapacityBbl.toFixed(2),
+        m3: wordVol.belowEotCapacityM3.toFixed(2),
+        gal: Math.round(wordVol.belowEotCapacityGal).toLocaleString(),
+        note: `${Math.round(wordVol.eotFt).toLocaleString()}' → ${Math.round(wordVol.bottomMdFt).toLocaleString()}' MD`,
+      },
+      {
+        label: 'Total Active Capacity (With String)',
+        bbl: wordVol.totalActiveCapacityBbl.toFixed(2),
+        m3: wordVol.totalActiveCapacityM3.toFixed(2),
+        gal: Math.round(wordVol.totalActiveCapacityGal).toLocaleString(),
+        note:
+          wordVol.effectiveBarrierTopFt !== null
+            ? `Barrier @ ${Math.round(wordVol.effectiveBarrierTopFt).toLocaleString()}' MD`
+            : `0' → ${Math.round(wordVol.bottomMdFt).toLocaleString()}' MD`,
+        highlight: true,
+      },
+      {
+        label: 'Total Empty Hole (Without String)',
+        bbl: wordVol.totalEmptyCapacityBbl.toFixed(2),
+        m3: wordVol.totalEmptyCapacityM3.toFixed(2),
+        gal: Math.round(wordVol.totalEmptyCapacityGal).toLocaleString(),
+        note: `Steel Disp: ${wordVol.steelDisplacementBbl.toFixed(2)} bbl (${wordVol.steelDisplacementM3.toFixed(2)} m³)`,
+      },
+    ];
+    children.push(
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: [
+          makeWordHeaderRow(['Fluid Region / Basis', 'bbl', 'm³', 'gal', 'Depth / Notes']),
+          ...wordVolRows.map((vr, idx) => {
+            const fill = vr.highlight ? 'F0FDFA' : idx % 2 === 0 ? 'FFFFFF' : 'F8FAFC';
+            const color = vr.highlight ? '0F766E' : '0F172A';
+            return new TableRow({
+              children: [
+                makeWordCell(vr.label, {
+                  fill,
+                  color,
+                  bold: Boolean(vr.highlight),
+                  accentLeftHex: vr.highlight ? '0F766E' : undefined,
+                }),
+                makeWordCell(vr.bbl, {
+                  fill,
+                  color,
+                  bold: Boolean(vr.highlight),
+                  align: AlignmentType.RIGHT,
+                }),
+                makeWordCell(vr.m3, {
+                  fill,
+                  color: vr.highlight ? '0F766E' : '334155',
+                  bold: Boolean(vr.highlight),
+                  align: AlignmentType.RIGHT,
+                }),
+                makeWordCell(vr.gal, {
+                  fill,
+                  color: vr.highlight ? '0F766E' : '334155',
+                  bold: Boolean(vr.highlight),
+                  align: AlignmentType.RIGHT,
+                }),
+                makeWordCell(vr.note, {
+                  fill,
+                  color: '475569',
+                }),
+              ],
+            });
           }),
         ],
       })
