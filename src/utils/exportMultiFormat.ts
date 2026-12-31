@@ -367,7 +367,7 @@ export function buildWellborePdfDocument(
     model.header.latitude || model.header.longitude
       ? ` · Lat ${model.header.latitude || '—'} / Long ${model.header.longitude || '—'}`
       : '';
-  const companyDisplay = model.header.company?.trim() || 'WellCraft';
+  const companyDisplay = model.header.company?.trim() || 'El Hamra Oil Company';
   const headerSubParts = [
     companyDisplay,
     model.header.field?.trim() || null,
@@ -1672,7 +1672,7 @@ export function buildWellboreWordDocument(
     );
   }
 
-  const companyLabel = model.header.company?.trim() || 'WellCraft';
+  const companyLabel = model.header.company?.trim() || 'El Hamra Oil Company';
   const wellLabel = model.header.well?.trim() || 'Untitled';
   const fieldSuffix = model.header.field?.trim() ? ` (${model.header.field.trim()})` : '';
   return new Document({

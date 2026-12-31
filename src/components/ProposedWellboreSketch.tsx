@@ -2467,11 +2467,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             width: 415,
             height: Math.max(400, footerLineY - 184),
           },
-          3
+          4
         );
       }
       if (deviatedSvgRef.current) {
-        const devImg = await renderSvgElementToImage(deviatedSvgRef.current, 2.5, 'image/png');
+        const devImg = await renderSvgElementToImage(deviatedSvgRef.current, 3, 'image/png');
         exactDeviatedSketchPng = {
           bytes: devImg.bytes,
           width: devImg.width,
@@ -2485,9 +2485,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       });
       const safeWell =
         (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
+      const modeTag = sketchMode === 'deviated_a4' ? 'Deviated_1to1' : 'Exact_1to1';
       notifyExport(
-        'Excel HD Presentation (.xlsx)',
-        `Well_${safeWell}_HD_Presentation_Wellbore.xlsx`,
+        'Excel — Exact 1:1 Sketch (.xlsx)',
+        `Well_${safeWell}_${modeTag}_Wellbore.xlsx`,
         url
       );
     } catch (err) {
@@ -2932,31 +2933,31 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={handleDownloadExcel}
-                  className="w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-4 h-4 text-teal-700 dark:text-teal-400 mt-0.5 shrink-0" />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Excel (Live Editable)
-                    </div>
-                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      Formula-linked chart &amp; mouse-editable labels
-                    </div>
-                  </div>
-                </button>
-                <button
-                  type="button"
                   onClick={handleDownloadExcelHd}
                   className="w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <ImageIcon className="w-4 h-4 text-teal-700 dark:text-teal-400 mt-0.5 shrink-0" />
                   <div>
                     <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      Excel (HD Presentation)
+                      Excel — Exact 1:1 Sketch (Recommended)
                     </div>
                     <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      300-DPI crisp sketch + live engineering tables
+                      Identical to app sketch (400-DPI) + editable tables
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadExcel}
+                  className="w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-teal-700 dark:text-teal-400 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Excel (Live Editable Chart)
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      Formula-linked chart &amp; mouse-editable labels
                     </div>
                   </div>
                 </button>
@@ -3528,7 +3529,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             >
               {computed.header.company?.trim()
                 ? computed.header.company.trim().toUpperCase().replace(' COMPANY', '')
-                : 'WELLCRAFT'}
+                : 'EL HAMRA OIL'}
             </text>
             <text x="44" y="102" className="font-sans" fontSize="13.5" fontWeight="700" fill="#1E293B">
               {computed.labels.departmentSubtitle}
@@ -8172,7 +8173,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             <rect x="25" y={bottomFooterY + 1} width={SVG_W - 50} height="27" fill="#E2E8F0" />
             <text x="40" y={bottomFooterY + 19} className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
               {[
-                computed.header.company?.trim() ? computed.header.company.trim().toUpperCase() : 'WELLCRAFT',
+                computed.header.company?.trim() ? computed.header.company.trim().toUpperCase() : 'EL HAMRA OIL',
                 computed.header.field?.trim() ? `${computed.header.field.trim().toUpperCase()} FIELD` : null,
                 computed.header.well?.trim() ? `WELL ${computed.header.well.trim()}` : null,
                 computed.header.rig?.trim() ? `RIG ${computed.header.rig.trim()}` : null,

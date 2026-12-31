@@ -223,7 +223,7 @@ export async function buildWellboreWorkbookBuffer(
   // LEFT ZONE (A2:C5): Brand, Department Subtitle, Field & Region Subtitle
   ws.mergeCells('A2:C3');
   const brandCell = ws.getCell('A2');
-  brandCell.value = model.header.company.toUpperCase().replace(' COMPANY', '');
+  brandCell.value = (model.header.company?.trim() || 'El Hamra Oil Company').toUpperCase().replace(' COMPANY', '');
   brandCell.font = { name: 'Calibri', size: 22, bold: true, color: { argb: 'FF14532D' } };
   brandCell.alignment = { vertical: 'bottom', horizontal: 'left', indent: 1 };
 
@@ -1858,7 +1858,7 @@ export async function buildWellboreWorkbookBuffer(
   const revSuffix = model.header.revision?.trim() ? ` · ${model.header.revision.trim().toUpperCase()}` : '';
   footCell.value = {
     formula: `UPPER(A2)&" · "&UPPER(D4)&" FIELD · WELL "&F4&" · RIG "&H4`,
-    result: `${model.header.company.toUpperCase().replace(' COMPANY', '')} · ${model.header.field.toUpperCase()} FIELD · WELL ${model.header.well} · RIG ${model.header.rig}${revSuffix}`,
+    result: `${(model.header.company?.trim() || 'El Hamra Oil Company').toUpperCase().replace(' COMPANY', '')} · ${model.header.field.toUpperCase()} FIELD · WELL ${model.header.well} · RIG ${model.header.rig}${revSuffix}`,
   };
   footCell.font = { name: 'Consolas', size: 10, bold: true, color: { argb: 'FF0F172A' } };
   footCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
@@ -2215,7 +2215,7 @@ export async function buildWellboreWorkbookBuffer(
   }
 
   wsDevSketch.mergeCells('A2:C3');
-  wsDevSketch.getCell('A2').value = model.header.company.toUpperCase().replace(' COMPANY', '');
+  wsDevSketch.getCell('A2').value = (model.header.company?.trim() || 'El Hamra Oil Company').toUpperCase().replace(' COMPANY', '');
   wsDevSketch.getCell('A2').font = { name: 'Calibri', size: 20, bold: true, color: { argb: 'FF14532D' } };
   wsDevSketch.getCell('A2').alignment = { vertical: 'bottom', horizontal: 'left', indent: 1 };
 
@@ -2356,7 +2356,7 @@ export async function buildWellboreWorkbookBuffer(
   wsDevSketch.getRow(43).height = 22;
   wsDevSketch.mergeCells('A43:L43');
   const devFoot = wsDevSketch.getCell('A43');
-  devFoot.value = `${model.header.company.toUpperCase().replace(' COMPANY', '')} · ${model.header.field.toUpperCase()} FIELD · WELL ${model.header.well} · DEVIATED TRAJECTORY SKETCH`;
+  devFoot.value = `${(model.header.company?.trim() || 'El Hamra Oil Company').toUpperCase().replace(' COMPANY', '')} · ${model.header.field.toUpperCase()} FIELD · WELL ${model.header.well} · DEVIATED TRAJECTORY SKETCH`;
   devFoot.font = { name: 'Consolas', size: 9.8, bold: true, color: { argb: 'FF0F172A' } };
   devFoot.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
   devFoot.alignment = { vertical: 'middle', horizontal: 'center' };
