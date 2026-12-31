@@ -36,6 +36,8 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import type { WorkflowStepCounts } from '../App';
 import {
   CompletionModel,
+  DEFAULT_COMPANY_NAME,
+  DEFAULT_COMPANY_STORAGE_KEY,
   EQUIPMENT_LIBRARY,
   TubingComponentKind,
   buildPerfDisplayGroups,
@@ -104,6 +106,7 @@ import {
   StandaloneExportUnavailableError,
 } from '../utils/exportEditableHtml';
 import {
+  ElHamraLogoSvg,
   LogoThemeVariant,
   renderLogoToPngDataUrl,
 } from './ElHamraLogoSvg';
@@ -178,6 +181,7 @@ interface ProposedWellboreSketchProps {
 }
 
 export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
+  logoVariant = 'heritage',
   requestedStep = null,
   onActiveStepChange,
   onStepCountsChange,
@@ -579,6 +583,24 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     panOriginRef.current = null;
   };
 
+  const handleSaveDefaultCompany = useCallback(
+    (companyName: string) => {
+      const trimmed = companyName.trim();
+      try {
+        if (trimmed) {
+          window.localStorage.setItem(DEFAULT_COMPANY_STORAGE_KEY, trimmed);
+          showToast(`Saved "${trimmed}" as default company`, 2600);
+        } else {
+          window.localStorage.removeItem(DEFAULT_COMPANY_STORAGE_KEY);
+          showToast(`Restored "${DEFAULT_COMPANY_NAME}" as default company`, 2600);
+        }
+      } catch {
+        showToast('Unable to save default company in browser storage', 2800);
+      }
+    },
+    [showToast]
+  );
+
   const handleUploadCompanyLogo = useCallback(
     async (file: File) => {
       if (file.size > 5 * 1024 * 1024) {
@@ -589,12 +611,16 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         const pngDataUrl = await rasterizeUploadedLogoToPng(file, 512);
         try {
           window.localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, pngDataUrl);
+          const curCompany = modelRef.current.header.company?.trim();
+          if (curCompany) {
+            window.localStorage.setItem(DEFAULT_COMPANY_STORAGE_KEY, curCompany);
+          }
         } catch {
           // Ignore localStorage quota overflow; still apply in current session
         }
         setCustomLogoUrl(pngDataUrl);
         setLogoDataUrl(pngDataUrl);
-        showToast('Company logo updated for Live Sketch, Excel, PDF & Word', 2800);
+        showToast('Company logo saved for Live Sketch, Excel, PDF & Word', 2800);
       } catch (err) {
         showToast(
           err instanceof Error ? err.message : 'Unable to load logo — use PNG, JPG, or SVG',
@@ -608,12 +634,20 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const handleResetCompanyLogo = useCallback(() => {
     try {
       window.localStorage.removeItem(CUSTOM_LOGO_STORAGE_KEY);
+      window.localStorage.setItem(DEFAULT_COMPANY_STORAGE_KEY, DEFAULT_COMPANY_NAME);
     } catch {
       // ignore
     }
     setCustomLogoUrl(null);
-    showToast('Reset to default WellCraft emblem', 2400);
-  }, [showToast]);
+    setModel((prev) => ({
+      ...prev,
+      header: {
+        ...prev.header,
+        company: DEFAULT_COMPANY_NAME,
+      },
+    }));
+    showToast('Restored official El Hamra Oil Company crest & branding', 2600);
+  }, [setModel, showToast]);
 
   useEffect(() => {
     if (customLogoUrl) {
@@ -638,7 +672,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [customLogoUrl]);
+  }, [customLogoUrl, logoVariant]);
 
   const activeSidetrack = computed.sidetrack?.enabled ? computed.sidetrack : null;
   const sidetrackCasings = activeSidetrack?.casings ?? [];
@@ -2532,57 +2566,14 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Offscreen crisp WellCraft geometric emblem for default PNG/Excel/PDF/Word embedding */}
+      {/* Offscreen crisp official El Hamra Oil crest for default PNG/Excel/PDF/Word embedding */}
       <div className="sr-only" aria-hidden="true">
-        <svg
-          ref={logoSourceRef}
-          xmlns="http://www.w3.org/2000/svg"
-          viewBox="0 0 512 512"
-          fill="none"
-          className="w-[512px] h-[512px]"
-        >
-          <defs>
-            <linearGradient id="wc-src-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#0B1324" />
-              <stop offset="55%" stopColor="#0F172A" />
-              <stop offset="100%" stopColor="#0C2233" />
-            </linearGradient>
-            <linearGradient id="wc-src-rim" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.38" />
-              <stop offset="50%" stopColor="#1E293B" stopOpacity="0.45" />
-              <stop offset="100%" stopColor="#14B8A6" stopOpacity="0.35" />
-            </linearGradient>
-            <linearGradient id="wc-src-outer" x1="128" y1="92" x2="384" y2="310" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#F8FAFC" />
-              <stop offset="100%" stopColor="#94A3B8" />
-            </linearGradient>
-            <linearGradient id="wc-src-inner" x1="176" y1="112" x2="336" y2="372" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#2DD4BF" />
-              <stop offset="100%" stopColor="#0D9488" />
-            </linearGradient>
-            <linearGradient id="wc-src-core" x1="256" y1="96" x2="256" y2="420" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#7DD3FC" />
-              <stop offset="48%" stopColor="#2DD4BF" />
-              <stop offset="100%" stopColor="#0EA5E9" />
-            </linearGradient>
-            <radialGradient id="wc-src-glow" cx="256" cy="256" r="210" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#14B8A6" stopOpacity="0.20" />
-              <stop offset="100%" stopColor="#0F172A" stopOpacity="0" />
-            </radialGradient>
-          </defs>
-          <rect width="512" height="512" rx="112" fill="url(#wc-src-bg)" />
-          <rect width="512" height="512" rx="112" fill="url(#wc-src-glow)" />
-          <rect x="8" y="8" width="496" height="496" rx="104" stroke="url(#wc-src-rim)" strokeWidth="6" />
-          <rect x="116" y="102" width="280" height="24" rx="12" fill="#334155" />
-          <rect x="176" y="96" width="160" height="32" rx="12" fill="#E2E8F0" />
-          <path d="M132 146 H166 V278 L132 308 Z" fill="url(#wc-src-outer)" />
-          <path d="M380 146 H346 V278 L380 308 Z" fill="url(#wc-src-outer)" />
-          <path d="M188 146 H220 V356 L188 386 Z" fill="url(#wc-src-inner)" />
-          <path d="M324 146 H292 V356 L324 386 Z" fill="url(#wc-src-inner)" />
-          <rect x="238" y="138" width="36" height="222" rx="12" fill="url(#wc-src-core)" />
-          <rect x="224" y="252" width="64" height="24" rx="8" fill="#F8FAFC" />
-          <path d="M256 376 L290 404 L256 432 L222 404 Z" fill="#38BDF8" />
-        </svg>
+        <ElHamraLogoSvg
+          variant={logoVariant}
+          svgRef={logoSourceRef}
+          idPrefix="eho-sketch-src"
+          className="w-[400px] h-[460px]"
+        />
       </div>
 
       {/* Consolidated Single-Row Workspace Action Bar */}
@@ -3114,6 +3105,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           customLogoUrl={customLogoUrl}
           onUploadLogo={(file) => void handleUploadCompanyLogo(file)}
           onResetLogo={handleResetCompanyLogo}
+          onSaveDefaultCompany={handleSaveDefaultCompany}
         />
       )}
 
@@ -3555,7 +3547,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               {trajectory.maxIncDeg.toFixed(1)}° @ {Math.round(trajectory.maxIncMdFt).toLocaleString()}&apos;
             </text>
 
-            {/* Company Logo / Default WellCraft Emblem */}
+            {/* Company Logo / Official El Hamra Oil Crest */}
             <rect x="962" y="39" width="114" height="104" rx="4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
             {logoDataUrl ? (
               <image
@@ -3574,9 +3566,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 className="font-display"
                 fontSize="14"
                 fontWeight="800"
-                fill="#0F172A"
+                fill="#14532D"
               >
-                WC
+                EHO
               </text>
             )}
 

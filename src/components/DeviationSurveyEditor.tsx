@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   ChevronDown,
+  Clipboard,
   ClipboardPaste,
   GitBranch,
   Plus,
@@ -145,6 +146,28 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     };
     reader.readAsText(file);
     e.target.value = '';
+  };
+
+  const handleClipboardPaste = async () => {
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      setImportFeedback(
+        'Clipboard access unavailable — click inside the box below and press Ctrl+V (or right-click → Paste).'
+      );
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !text.trim()) {
+        setImportFeedback('Clipboard is empty. Copy MD, INC, AZI columns from Excel first.');
+        return;
+      }
+      setPasteText(text);
+      setImportFeedback('Pasted clipboard data — click "Apply Survey & Redraw" to plot.');
+    } catch {
+      setImportFeedback(
+        'Clipboard permission blocked — click inside the box below and press Ctrl+V (or right-click → Paste).'
+      );
+    }
   };
 
   const updateStation = (id: string, patch: Partial<SurveyStationInput>) => {
@@ -454,6 +477,28 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     e.target.value = '';
   };
 
+  const handleStClipboardPaste = async () => {
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      setStFeedback(
+        'Clipboard access unavailable — click inside the box below and press Ctrl+V (or right-click → Paste).'
+      );
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !text.trim()) {
+        setStFeedback('Clipboard is empty. Copy MD, INC, AZI columns from Excel first.');
+        return;
+      }
+      setStPasteText(text);
+      setStFeedback('Pasted clipboard data — click "Apply Survey" to plot.');
+    } catch {
+      setStFeedback(
+        'Clipboard permission blocked — click inside the box below and press Ctrl+V (or right-click → Paste).'
+      );
+    }
+  };
+
   const addStStation = () => {
     const base = ensureSidetrackSpec();
     const last = base.survey[base.survey.length - 1];
@@ -636,14 +681,25 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
               onChange={handleFileUpload}
               className="hidden"
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3 h-3" />
-              <span>Upload CSV / TXT</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleClipboardPaste()}
+                title="Paste survey data from clipboard"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Clipboard className="w-3 h-3 text-teal-700 dark:text-teal-400" />
+                <span>Paste</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Upload CSV / TXT</span>
+              </button>
+            </div>
           </div>
           <textarea
             rows={7}
@@ -1172,14 +1228,25 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                     onChange={handleStFileUpload}
                     className="hidden"
                   />
-                  <button
-                    type="button"
-                    onClick={() => stFileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>Upload CSV / TXT</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleStClipboardPaste()}
+                      title="Paste sidetrack survey data from clipboard"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <Clipboard className="w-3 h-3 text-teal-700 dark:text-teal-400" />
+                      <span>Paste</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Upload CSV / TXT</span>
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   rows={5}

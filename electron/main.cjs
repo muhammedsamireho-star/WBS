@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -128,6 +128,33 @@ async function createWindow() {
       return { action: 'deny' };
     }
     return { action: 'allow' };
+  });
+
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const hasSelection = Boolean(params.selectionText && params.selectionText.trim().length > 0);
+    if (!params.isEditable && !hasSelection) return;
+
+    const template = params.isEditable
+      ? [
+          { role: 'undo', enabled: Boolean(params.editFlags && params.editFlags.canUndo) },
+          { role: 'redo', enabled: Boolean(params.editFlags && params.editFlags.canRedo) },
+          { type: 'separator' },
+          { role: 'cut', enabled: Boolean(params.editFlags && params.editFlags.canCut) },
+          { role: 'copy', enabled: Boolean(params.editFlags && params.editFlags.canCopy) },
+          { role: 'paste', enabled: Boolean(params.editFlags && params.editFlags.canPaste) },
+          { type: 'separator' },
+          { role: 'selectAll', enabled: Boolean(params.editFlags && params.editFlags.canSelectAll) },
+        ]
+      : [
+          { role: 'copy', enabled: Boolean(params.editFlags && params.editFlags.canCopy) },
+          { type: 'separator' },
+          { role: 'selectAll', enabled: Boolean(params.editFlags && params.editFlags.canSelectAll) },
+        ];
+
+    const menu = Menu.buildFromTemplate(template);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      menu.popup({ window: mainWindow });
+    }
   });
 
   mainWindow.webContents.on('did-finish-load', () => {

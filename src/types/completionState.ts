@@ -1181,6 +1181,21 @@ export function createDefaultCompletionModel(): CompletionModel {
   };
 }
 
+export const DEFAULT_COMPANY_STORAGE_KEY = 'wellcraft_default_company';
+export const DEFAULT_COMPANY_NAME = 'El Hamra Oil Company';
+
+export function getSavedDefaultCompany(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(DEFAULT_COMPANY_STORAGE_KEY)?.trim();
+      if (saved) return saved;
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return DEFAULT_COMPANY_NAME;
+}
+
 export function createBlankCompletionModel(): CompletionModel {
   const todayStr = new Date().toLocaleDateString('en-US', {
     month: 'short',
@@ -1188,7 +1203,7 @@ export function createBlankCompletionModel(): CompletionModel {
   });
   return {
     header: {
-      company: '',
+      company: getSavedDefaultCompany(),
       title: 'Proposed Wellbore Sketch',
       field: '',
       well: '',

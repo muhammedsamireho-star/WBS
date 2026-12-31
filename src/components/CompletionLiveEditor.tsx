@@ -193,7 +193,267 @@ interface CompletionLiveEditorProps {
   customLogoUrl?: string | null;
   onUploadLogo?: (file: File) => void;
   onResetLogo?: () => void;
+  onSaveDefaultCompany?: (companyName: string) => void;
 }
+
+interface ParsedDmsState {
+  deg: string;
+  min: string;
+  sec: string;
+  hemi: 'N' | 'S' | 'E' | 'W';
+}
+
+function parseDmsOrDecimalString(raw: string, axis: 'lat' | 'lon'): ParsedDmsState {
+  const defaultHemi: 'N' | 'S' | 'E' | 'W' = axis === 'lat' ? 'N' : 'E';
+  const negHemi: 'N' | 'S' | 'E' | 'W' = axis === 'lat' ? 'S' : 'W';
+  const maxDeg = axis === 'lat' ? 90 : 180;
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { deg: '', min: '', sec: '', hemi: defaultHemi };
+  }
+
+  const hemiMatch =
+    axis === 'lat' ? trimmed.match(/[NS]/i) : trimmed.match(/[EW]/i);
+  const isNegative = /^\s*-/.test(trimmed);
+  const hemi = (
+    hemiMatch
+      ? hemiMatch[0].toUpperCase()
+      : isNegative
+      ? negHemi
+      : defaultHemi
+  ) as 'N' | 'S' | 'E' | 'W';
+
+  const nums = trimmed.match(/\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) {
+    return { deg: '', min: '', sec: '', hemi };
+  }
+
+  if (nums.length === 1 && nums[0].includes('.')) {
+    const absDec = Math.min(maxDeg, Math.abs(Number(nums[0]) || 0));
+    let d = Math.floor(absDec);
+    const remMin = (absDec - d) * 60;
+    let m = Math.floor(remMin);
+    let s = Number(((remMin - m) * 60).toFixed(3));
+    if (s >= 60) {
+      s = 0;
+      m += 1;
+    }
+    if (m >= 60) {
+      m = 0;
+      d = Math.min(maxDeg, d + 1);
+    }
+    return {
+      deg: String(d),
+      min: String(m),
+      sec: String(Number(s.toFixed(3))),
+      hemi,
+    };
+  }
+
+  if (nums.length === 2 && nums[1].includes('.')) {
+    let d = Math.min(maxDeg, Math.max(0, Math.floor(Number(nums[0]) || 0)));
+    const absMin = Math.min(59.999999, Math.max(0, Number(nums[1]) || 0));
+    let m = Math.floor(absMin);
+    let s = Number(((absMin - m) * 60).toFixed(3));
+    if (s >= 60) {
+      s = 0;
+      m += 1;
+    }
+    if (m >= 60) {
+      m = 0;
+      d = Math.min(maxDeg, d + 1);
+    }
+    return {
+      deg: String(d),
+      min: String(m),
+      sec: String(Number(s.toFixed(3))),
+      hemi,
+    };
+  }
+
+  const rawD = Math.min(maxDeg, Math.max(0, Math.floor(Number(nums[0]) || 0)));
+  const rawM =
+    nums[1] !== undefined
+      ? Math.min(59, Math.max(0, Math.floor(Number(nums[1]) || 0)))
+      : '';
+  const rawS =
+    nums[2] !== undefined
+      ? String(Math.min(59.999, Math.max(0, Number(Number(nums[2]).toFixed(3)) || 0)))
+      : '';
+
+  return {
+    deg: String(rawD),
+    min: rawM === '' ? '' : String(rawM),
+    sec: rawS,
+    hemi,
+  };
+}
+
+function formatDmsParts(parts: ParsedDmsState): string {
+  const d = parts.deg.trim();
+  const m = parts.min.trim();
+  const s = parts.sec.trim();
+  if (!d && !m && !s) return '';
+  return `${d || '0'}° ${m || '0'}' ${s || '0'}" ${parts.hemi}`;
+}
+
+interface DmsCoordinateInputProps {
+  axis: 'lat' | 'lon';
+  label: string;
+  value: string;
+  onChange: (formatted: string) => void;
+}
+
+const DmsCoordinateInput: React.FC<DmsCoordinateInputProps> = ({
+  axis,
+  label,
+  value,
+  onChange,
+}) => {
+  const maxDeg = axis === 'lat' ? 90 : 180;
+  const hemiOptions: ('N' | 'S' | 'E' | 'W')[] = axis === 'lat' ? ['N', 'S'] : ['E', 'W'];
+  const [parts, setParts] = useState<ParsedDmsState>(() =>
+    parseDmsOrDecimalString(value, axis)
+  );
+  const lastEmittedRef = useRef<string>(value);
+
+  useEffect(() => {
+    if (value !== lastEmittedRef.current) {
+      lastEmittedRef.current = value;
+      setParts(parseDmsOrDecimalString(value, axis));
+    }
+  }, [value, axis]);
+
+  const commit = (next: ParsedDmsState) => {
+    setParts(next);
+    const formatted = formatDmsParts(next);
+    lastEmittedRef.current = formatted;
+    onChange(formatted);
+  };
+
+  const handleSmartPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text').trim();
+    if (!pasted) return;
+    const nums = pasted.match(/\d+(?:\.\d+)?/g) ?? [];
+    const looksCompositeOrDecimal =
+      nums.length >= 2 ||
+      /[°'"′″NSEWnsew]/.test(pasted) ||
+      (nums.length === 1 && (pasted.includes('.') || pasted.startsWith('-')));
+    if (looksCompositeOrDecimal) {
+      e.preventDefault();
+      commit(parseDmsOrDecimalString(pasted, axis));
+    }
+  };
+
+  const clampDeg = (raw: string): string => {
+    const cleaned = raw.replace(/[^0-9]/g, '');
+    if (!cleaned) return '';
+    const num = Math.min(maxDeg, Math.max(0, parseInt(cleaned, 10)));
+    return String(num);
+  };
+
+  const clampMin = (raw: string): string => {
+    const cleaned = raw.replace(/[^0-9]/g, '');
+    if (!cleaned) return '';
+    const num = Math.min(59, Math.max(0, parseInt(cleaned, 10)));
+    return String(num);
+  };
+
+  const clampSec = (raw: string): string => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const dotIdx = cleaned.indexOf('.');
+    const normalized =
+      dotIdx === -1
+        ? cleaned
+        : `${cleaned.slice(0, dotIdx + 1)}${cleaned.slice(dotIdx + 1).replace(/\./g, '').slice(0, 3)}`;
+    if (!normalized) return '';
+    if (normalized === '.' || normalized.endsWith('.')) {
+      const whole = parseFloat(normalized);
+      if (Number.isFinite(whole) && whole > 59) return '59.';
+      return normalized;
+    }
+    const num = parseFloat(normalized);
+    if (!Number.isFinite(num)) return '';
+    if (num > 59.999) return '59.999';
+    return normalized;
+  };
+
+  const segInputClass =
+    'w-full px-1.5 py-1 text-xs font-mono tabular-nums text-right bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none';
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+          {label}
+        </label>
+        <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+          {value ? value : axis === 'lat' ? `30° 36' 59.156" N` : `28° 44' 0.734" E`}
+        </span>
+      </div>
+      <div className="flex items-center gap-1 px-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md focus-within:border-teal-600 dark:focus-within:border-teal-400 focus-within:ring-2 focus-within:ring-teal-600/20">
+        <div className="flex items-center flex-1 min-w-[44px]">
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label={`${label} Degrees`}
+            value={parts.deg}
+            onChange={(e) => commit({ ...parts, deg: clampDeg(e.target.value) })}
+            onPaste={handleSmartPaste}
+            placeholder={axis === 'lat' ? '30' : '28'}
+            title="Degrees (paste decimal degrees or full DMS string to auto-fill)"
+            className={segInputClass}
+          />
+          <span className="text-xs font-mono font-semibold text-slate-400 select-none">°</span>
+        </div>
+        <div className="flex items-center flex-1 min-w-[42px] border-l border-slate-200/80 dark:border-slate-800 pl-1">
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label={`${label} Minutes`}
+            value={parts.min}
+            onChange={(e) => commit({ ...parts, min: clampMin(e.target.value) })}
+            onPaste={handleSmartPaste}
+            placeholder={axis === 'lat' ? '36' : '44'}
+            title="Minutes (0–59)"
+            className={segInputClass}
+          />
+          <span className="text-xs font-mono font-semibold text-slate-400 select-none">&apos;</span>
+        </div>
+        <div className="flex items-center flex-[1.45] min-w-[66px] border-l border-slate-200/80 dark:border-slate-800 pl-1">
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label={`${label} Seconds`}
+            value={parts.sec}
+            onChange={(e) => commit({ ...parts, sec: clampSec(e.target.value) })}
+            onPaste={handleSmartPaste}
+            placeholder={axis === 'lat' ? '59.156' : '0.734'}
+            title="Seconds (0–59.999)"
+            className={segInputClass}
+          />
+          <span className="text-xs font-mono font-semibold text-slate-400 select-none">&quot;</span>
+        </div>
+        <div className="border-l border-slate-200/80 dark:border-slate-800 pl-1 shrink-0">
+          <select
+            aria-label={`${label} Hemisphere`}
+            value={parts.hemi}
+            onChange={(e) =>
+              commit({ ...parts, hemi: e.target.value as 'N' | 'S' | 'E' | 'W' })
+            }
+            className="py-1 pl-1 pr-1 text-xs font-mono font-bold bg-transparent text-teal-700 dark:text-teal-400 focus:outline-none cursor-pointer"
+          >
+            {hemiOptions.map((h) => (
+              <option key={h} value={h} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                {h}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const TOOL_CATEGORY_GROUPS: {
   key: 'tubular' | 'crossover' | 'valve' | 'packer' | 'bha' | 'pump';
@@ -222,6 +482,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
   customLogoUrl = null,
   onUploadLogo,
   onResetLogo,
+  onSaveDefaultCompany,
 }) => {
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<EditorTab>(initialTab);
@@ -1034,7 +1295,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Well Name *
@@ -1083,46 +1344,49 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     className={`${inputBase} font-mono`}
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Latitude
-                  </label>
-                  <input
-                    type="text"
-                    value={model.header.latitude ?? ''}
-                    onChange={(e) => updateHeader('latitude', e.target.value)}
-                    placeholder={`30° 36' 42.5" N`}
-                    className={`${inputBase} font-mono`}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Longitude
-                  </label>
-                  <input
-                    type="text"
-                    value={model.header.longitude ?? ''}
-                    onChange={(e) => updateHeader('longitude', e.target.value)}
-                    placeholder={`28° 44' 18.2" E`}
-                    className={`${inputBase} font-mono`}
-                  />
-                </div>
+              </div>
+
+              {/* Precision DMS Surface Coordinates (supports typing DMS or pasting decimal° / DMS) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <DmsCoordinateInput
+                  axis="lat"
+                  label={`Latitude (Deg° Min' Sec" N/S)`}
+                  value={model.header.latitude ?? ''}
+                  onChange={(formatted) => updateHeader('latitude', formatted)}
+                />
+                <DmsCoordinateInput
+                  axis="lon"
+                  label={`Longitude (Deg° Min' Sec" E/W)`}
+                  value={model.header.longitude ?? ''}
+                  onChange={(formatted) => updateHeader('longitude', formatted)}
+                />
               </div>
 
               {/* Company, Document Title & Target Formation */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-6">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Company / Operator
                   </label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
                       value={model.header.company ?? ''}
                       onChange={(e) => updateHeader('company', e.target.value)}
-                      placeholder="e.g. Operator / Oil Company"
-                      className={`${inputBase} flex-1 min-w-0`}
+                      placeholder="e.g. El Hamra Oil Company"
+                      className={`${inputBase} flex-1 min-w-[160px]`}
                     />
+                    {onSaveDefaultCompany && (
+                      <button
+                        type="button"
+                        onClick={() => onSaveDefaultCompany(model.header.company ?? '')}
+                        title="Save this company name as the default for new wells"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Save className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                        <span>Save Default</span>
+                      </button>
+                    )}
                     {onUploadLogo && (
                       <>
                         <input
@@ -1152,22 +1416,26 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           <Upload className="w-3 h-3 text-teal-700 dark:text-teal-400" />
                           <span>Upload Logo</span>
                         </button>
-                        {customLogoUrl && onResetLogo && (
+                        {onResetLogo && (
                           <button
                             type="button"
                             onClick={onResetLogo}
-                            title="Reset to default WellCraft emblem"
-                            className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            title="1-click restore to official El Hamra Oil Company crest & name"
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              customLogoUrl || model.header.company?.trim() !== 'El Hamra Oil Company'
+                                ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                                : 'text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
                           >
                             <RotateCcw className="w-3 h-3" />
-                            <span>Reset</span>
+                            <span>El Hamra Crest</span>
                           </button>
                         )}
                       </>
                     )}
                   </div>
                 </div>
-                <div>
+                <div className="lg:col-span-3">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Sketch / Document Title
                   </label>
@@ -1179,7 +1447,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     className={inputBase}
                   />
                 </div>
-                <div>
+                <div className="lg:col-span-3">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Target Formation
                   </label>
