@@ -424,7 +424,10 @@ export function buildLiveExcelChartsAndDataSheet(
     curRow = endR + 2;
   };
 
-  const csgHws = computeCasingHalfWidths(sortedCsgIdx.length);
+  const csgHws = computeCasingHalfWidths(
+    sortedCsgIdx.length,
+    sortedCsgIdx.map((c) => c.size)
+  );
   const prodHw = csgHws[csgHws.length - 1] ?? 17;
   const prodShoeVal = prodCsg ? prodCsg.shoeDepthFt : 0;
   const ohSections = model.openHoles
@@ -436,7 +439,8 @@ export function buildLiveExcelChartsAndDataSheet(
         sortedCsgIdx,
         csgHws,
         oh.topDepthFt,
-        oh.bottomDepthFt
+        oh.bottomDepthFt,
+        prodHw
       ),
     }));
   const ohHw =
@@ -447,7 +451,8 @@ export function buildLiveExcelChartsAndDataSheet(
           sortedCsgIdx,
           csgHws,
           prodShoeVal,
-          maxDepthVal
+          maxDepthVal,
+          prodHw
         );
 
   // Fallback vector wellhead ONLY when running headless without Canvas background
@@ -506,7 +511,15 @@ export function buildLiveExcelChartsAndDataSheet(
       });
     } else {
       ohSections.forEach((sec, idx) => {
+        const prevSec = idx > 0 ? ohSections[idx - 1] : null;
         [-1, 1].forEach((side) => {
+          pushSeries(
+            [
+              { x: side * (sec.hw + 3.0), y: sec.oh.topDepthFt },
+              { x: side * (sec.hw + 3.0), y: sec.oh.bottomDepthFt },
+            ],
+            { nameCached: `OH ${idx + 1} Formation ${side < 0 ? 'L' : 'R'}`, lineColorHex: 'E2E8F0', lineAlphaPct: 65, lineWidthPt: 5.0 }
+          );
           pushSeries(
             [
               { x: side * sec.hw, y: sec.oh.topDepthFt },
@@ -514,6 +527,19 @@ export function buildLiveExcelChartsAndDataSheet(
             ],
             { nameCached: `OH ${idx + 1} (${sec.oh.size}) ${side < 0 ? 'L' : 'R'}`, lineColorHex: '475569', lineWidthPt: 1.8, lineDash: 'dash' }
           );
+          if (
+            prevSec &&
+            Math.abs(prevSec.hw - sec.hw) > 0.8 &&
+            Math.abs(sec.oh.topDepthFt - prevSec.oh.bottomDepthFt) < 5
+          ) {
+            pushSeries(
+              [
+                { x: side * Math.min(prevSec.hw, sec.hw), y: sec.oh.topDepthFt },
+                { x: side * Math.max(prevSec.hw, sec.hw), y: sec.oh.topDepthFt },
+              ],
+              { nameCached: `OH Step ${idx + 1} ${side < 0 ? 'L' : 'R'}`, lineColorHex: '334155', lineWidthPt: 1.8 }
+            );
+          }
         });
       });
     }

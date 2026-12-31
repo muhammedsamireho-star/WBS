@@ -16,7 +16,13 @@ import {
   SidetrackMethod,
   SidetrackSpec,
   SurveyStationInput,
+  isCompletionOnSidetrack,
 } from '../types/completionState';
+import {
+  STANDARD_CASING_CATALOG,
+  STANDARD_OPEN_HOLE_SIZES,
+  suggestBitSizeBelowCasing,
+} from '../data/oilfieldCatalog';
 import {
   ComputedTrajectory,
   classifyWellProfile,
@@ -25,6 +31,7 @@ import {
   parseDeviationSurveyText,
   sampleTrajectoryAtMd,
 } from '../utils/directionalSurvey';
+import { getCasingRunInfo, parseFractionInches } from '../utils/wellboreGeometry';
 
 interface DeviationSurveyEditorProps {
   model: CompletionModel;
@@ -207,12 +214,71 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     }));
   };
 
+  const getEnclosingParentCasingAtMd = (mdFt: number) => {
+    const covering = model.casings
+      .map((c) => {
+        const run = getCasingRunInfo(c);
+        const odIn = parseFractionInches(c.size);
+        const driftNum = parseFloat(c.driftIdIn);
+        return {
+          csg: c,
+          topDepthFt: run.topDepthFt,
+          shoeDepthFt: c.shoeDepthFt,
+          odIn: odIn > 0 ? odIn : 7,
+          driftIn: Number.isFinite(driftNum) && driftNum > 0 ? driftNum : undefined,
+        };
+      })
+      .filter((x) => mdFt >= x.topDepthFt - 0.5 && mdFt <= x.shoeDepthFt + 0.5)
+      .sort((a, b) => a.odIn - b.odIn);
+
+    if (covering.length > 0) return covering[0];
+    // Fallback for open-hole sidetrack: use deepest parent casing above window
+    const above = model.casings
+      .map((c) => ({
+        csg: c,
+        shoeDepthFt: c.shoeDepthFt,
+        odIn: parseFractionInches(c.size) || 7,
+        driftIn: Number.isFinite(parseFloat(c.driftIdIn)) && parseFloat(c.driftIdIn) > 0 ? parseFloat(c.driftIdIn) : undefined,
+      }))
+      .sort((a, b) => b.shoeDepthFt - a.shoeDepthFt);
+    return above[0] ?? null;
+  };
+
+  const suggestStCasingForHole = (openHoleSizeIn: string | undefined, enclosingDriftIn?: number) => {
+    const ohDia = parseFractionInches(openHoleSizeIn);
+    const maxAllowedOdByHole = ohDia > 0 ? ohDia - (ohDia <= 5.2 ? 0.35 : 0.65) : 5.5;
+    const maxAllowedOdByParent =
+      enclosingDriftIn && enclosingDriftIn > 0 ? enclosingDriftIn - 0.2 : Number.POSITIVE_INFINITY;
+    const maxOd = Math.min(maxAllowedOdByHole, maxAllowedOdByParent);
+
+    const fitting = STANDARD_CASING_CATALOG.map((spec) => ({
+      spec,
+      odIn: parseFractionInches(spec.size),
+    }))
+      .filter((x) => x.odIn > 0 && x.odIn <= maxOd + 0.01)
+      .sort((a, b) => {
+        if (Math.abs(b.odIn - a.odIn) > 0.01) return b.odIn - a.odIn;
+        // Prefer common production grades L-80 / P-110 / N-80
+        const gradeScore = (g: string) => (g === 'L-80' ? 3 : g === 'P-110' ? 2 : g === 'N-80' ? 1 : 0);
+        return gradeScore(b.spec.grade) - gradeScore(a.spec.grade);
+      });
+
+    return (
+      fitting[0]?.spec ??
+      STANDARD_CASING_CATALOG[STANDARD_CASING_CATALOG.length - 1]
+    );
+  };
+
   const ensureSidetrackSpec = (): SidetrackSpec => {
     if (model.sidetrack) return model.sidetrack;
     const parentTd = Math.max(1000, Math.round(trajectory.tdMdFt || model.header.tdMdFt || 8000));
     const defaultTop = Math.round((parentTd * 0.65) / 50) * 50;
     const defaultTd = parentTd + 700;
     const tie = sampleTrajectoryAtMd(trajectory, defaultTop);
+    const enclosing = getEnclosingParentCasingAtMd(defaultTop);
+    const suggestedOh = enclosing
+      ? suggestBitSizeBelowCasing(enclosing.odIn, enclosing.driftIn)
+      : '6 1/8"';
     return {
       enabled: true,
       label: 'ST-1',
@@ -221,8 +287,9 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
       bottomOfWindowMdFt: defaultTop + 12,
       whipstockDepthFt: defaultTop + 15,
       abandonParentBelowWindow: true,
+      completionBranch: 'sidetrack',
       tdMdFt: defaultTd,
-      openHoleSizeIn: '6 1/8"',
+      openHoleSizeIn: suggestedOh,
       survey: buildDefaultSidetrackSurvey(defaultTop, defaultTd, tie.incDeg, tie.aziDeg),
       casings: [],
     };
@@ -296,7 +363,8 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
   const addStBridgePlugQuick = () => {
     const base = ensureSidetrackSpec();
     const plugDepth = Math.round(base.tdMdFt - Math.max(50, (base.tdMdFt - base.topOfWindowMdFt) * 0.12));
-    const stCsgSize = base.casings[0]?.size || '7"';
+    const deepestStCsg = [...base.casings].sort((a, b) => b.shoeDepthFt - a.shoeDepthFt)[0];
+    const stSizeLabel = deepestStCsg?.size || base.openHoleSizeIn || 'ST';
     onChange({
       ...model,
       barriers: [
@@ -304,7 +372,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
         {
           id: `st-bp-${Date.now()}`,
           kind: 'bridge_plug',
-          label: `${stCsgSize} BP`,
+          label: `${stSizeLabel} BP`,
           topDepthFt: plugDepth,
           bottomDepthFt: plugDepth + 5,
           cementCapFt: 0,
@@ -314,12 +382,18 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
         },
       ],
     });
-    setStFeedback(`Added ${stCsgSize} Bridge Plug on ${base.label || 'ST-1'} @ ${plugDepth.toLocaleString()}' MD.`);
+    setStFeedback(`Added ${stSizeLabel} Bridge Plug on ${base.label || 'ST-1'} @ ${plugDepth.toLocaleString()}' MD.`);
   };
 
   const addParentIsolationBpQuick = () => {
     const base = ensureSidetrackSpec();
-    const bpDepth = Math.round((base.bottomOfWindowMdFt ?? base.topOfWindowMdFt + 12) + 15);
+    const whipBase = Math.max(
+      base.whipstockDepthFt ?? base.topOfWindowMdFt + 15,
+      base.bottomOfWindowMdFt ?? base.topOfWindowMdFt + 12
+    );
+    const bpDepth = Math.round(whipBase + 25);
+    const enclosing = getEnclosingParentCasingAtMd(bpDepth);
+    const bpLabel = enclosing ? `${enclosing.csg.size} BP` : 'BP';
     onChange({
       ...model,
       barriers: [
@@ -327,17 +401,17 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
         {
           id: `parent-bp-${Date.now()}`,
           kind: 'bridge_plug',
-          label: 'BP',
+          label: bpLabel,
           topDepthFt: bpDepth,
           bottomDepthFt: bpDepth + 5,
           cementCapFt: 0,
-          notes: 'Parent Hole Isolation Below Window',
+          notes: 'Parent Hole Isolation Below Whipstock',
           colorHex: '475569',
           branch: 'parent',
         },
       ],
     });
-    setStFeedback(`Added Parent Hole Isolation BP @ ${bpDepth.toLocaleString()}' MD below window.`);
+    setStFeedback(`Added Parent Hole Isolation ${bpLabel} @ ${bpDepth.toLocaleString()}' MD (25' below whipstock anchor).`);
   };
 
   const applyStParsedText = (raw: string) => {
@@ -439,17 +513,20 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
 
   const addStCasing = (isLiner: boolean) => {
     const base = ensureSidetrackSpec();
+    const enclosing = getEnclosingParentCasingAtMd(base.topOfWindowMdFt);
+    const suggested = suggestStCasingForHole(base.openHoleSizeIn, enclosing?.driftIn);
+    const defaultTolMd = Math.max(0, Math.round(base.topOfWindowMdFt - 300));
     const newRow: EditableCasingRow = {
       id: `st-csg-${Date.now()}`,
-      size: isLiner ? '4 1/2"' : '5"',
-      weightPpf: isLiner ? 12.6 : 18,
-      grade: 'L-80',
+      size: suggested.size,
+      weightPpf: suggested.weightPpf,
+      grade: suggested.grade,
       shoeDepthFt: Math.max(base.topOfWindowMdFt + 200, base.tdMdFt - 100),
-      top: isLiner ? `TOL ${base.topOfWindowMdFt.toLocaleString()}'` : 'Surface',
+      top: isLiner ? `TOL ${defaultTolMd.toLocaleString()}'` : 'Surface',
       isLiner,
-      topDepthFt: isLiner ? base.topOfWindowMdFt : 0,
-      driftIdIn: isLiner ? '3.833' : '4.151',
-      sectionLabel: isLiner ? `${base.label || 'ST-1'} Liner` : `${base.label || 'ST-1'} Casing`,
+      topDepthFt: isLiner ? defaultTolMd : 0,
+      driftIdIn: suggested.driftIdIn,
+      sectionLabel: isLiner ? `${base.label || 'ST-1'} Liner` : `${base.label || 'ST-1'} Tie-Back Casing`,
       colorHex: isLiner ? '0F766E' : 'B45309',
     };
     updateSidetrack({ casings: [...base.casings, newRow] });
@@ -921,40 +998,154 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
               );
             })()}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="flex flex-wrap items-center gap-4 text-xs">
-                <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={sidetrack.abandonParentBelowWindow}
-                    onChange={(e) =>
-                      updateSidetrack({ abandonParentBelowWindow: e.target.checked })
-                    }
-                    className="accent-teal-700 dark:accent-teal-500"
-                  />
-                  <span>Dim / Mark Parent Hole Abandoned Below Window</span>
-                </label>
+            {(() => {
+              const enclosing = getEnclosingParentCasingAtMd(sidetrack.topOfWindowMdFt);
+              const suggestedOh = enclosing
+                ? suggestBitSizeBelowCasing(enclosing.odIn, enclosing.driftIn)
+                : '6 1/8"';
+              const curOh = (sidetrack.openHoleSizeIn ?? '').trim();
+              const isStandardOh = STANDARD_OPEN_HOLE_SIZES.some((s) => s.size === curOh);
+              const curOhDia = parseFractionInches(curOh);
+              const exceedsParentDrift =
+                enclosing?.driftIn !== undefined && curOhDia > enclosing.driftIn + 0.01;
+              const completionOnSt = isCompletionOnSidetrack(sidetrack);
 
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">ST Open Hole:</span>
-                  <input
-                    type="text"
-                    value={sidetrack.openHoleSizeIn ?? ''}
-                    onChange={(e) => updateSidetrack({ openHoleSizeIn: e.target.value })}
-                    placeholder='6 1/8"'
-                    className="w-20 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400"
-                  />
-                </div>
-              </div>
+              return (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      <label className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sidetrack.abandonParentBelowWindow}
+                          onChange={(e) =>
+                            updateSidetrack({ abandonParentBelowWindow: e.target.checked })
+                          }
+                          className="accent-teal-700 dark:accent-teal-500"
+                        />
+                        <span>Dim / Mark Parent Hole Abandoned Below Window</span>
+                      </label>
 
-              {stTiePoint && (
-                <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  Tie-In @ {Math.round(stTiePoint.mdFt).toLocaleString()}&apos; MD · TVD{' '}
-                  {Math.round(stTiePoint.tvdFt).toLocaleString()}&apos; · INC{' '}
-                  {stTiePoint.incDeg.toFixed(1)}° · AZI {stTiePoint.aziDeg.toFixed(1)}°
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">ST Open Hole:</span>
+                        <select
+                          value={isStandardOh ? curOh : '__custom__'}
+                          onChange={(e) => {
+                            if (e.target.value !== '__custom__') {
+                              updateSidetrack({ openHoleSizeIn: e.target.value });
+                            }
+                          }}
+                          className="px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400"
+                        >
+                          {enclosing?.driftIn ? (
+                            <>
+                              <optgroup label={`Passes ${enclosing.csg.size} Drift (${enclosing.driftIn.toFixed(3)}")`}>
+                                {STANDARD_OPEN_HOLE_SIZES.filter((s) => s.diameterIn <= enclosing.driftIn! + 0.01).map(
+                                  (oh) => (
+                                    <option key={oh.size} value={oh.size}>
+                                      {oh.size} ({oh.diameterIn.toFixed(3)}&quot;)
+                                    </option>
+                                  )
+                                )}
+                              </optgroup>
+                              <optgroup label="Larger / Underreamed Sizes">
+                                {STANDARD_OPEN_HOLE_SIZES.filter((s) => s.diameterIn > enclosing.driftIn! + 0.01).map(
+                                  (oh) => (
+                                    <option key={oh.size} value={oh.size}>
+                                      {oh.size} ({oh.diameterIn.toFixed(3)}&quot;)
+                                    </option>
+                                  )
+                                )}
+                              </optgroup>
+                            </>
+                          ) : (
+                            STANDARD_OPEN_HOLE_SIZES.map((oh) => (
+                              <option key={oh.size} value={oh.size}>
+                                {oh.size} ({oh.diameterIn.toFixed(3)}&quot;)
+                              </option>
+                            ))
+                          )}
+                          <option value="__custom__">Custom...</option>
+                        </select>
+                        {!isStandardOh && (
+                          <input
+                            type="text"
+                            value={sidetrack.openHoleSizeIn ?? ''}
+                            onChange={(e) => updateSidetrack({ openHoleSizeIn: e.target.value })}
+                            placeholder={suggestedOh}
+                            className="w-20 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400"
+                          />
+                        )}
+                        {curOh !== suggestedOh && (
+                          <button
+                            type="button"
+                            onClick={() => updateSidetrack({ openHoleSizeIn: suggestedOh })}
+                            title={
+                              enclosing
+                                ? `Auto-suggested max API bit passing through ${enclosing.csg.size} parent casing drift`
+                                : 'Apply suggested API bit size'
+                            }
+                            className={`px-1.5 py-0.5 text-[10px] font-mono rounded border transition-colors cursor-pointer ${
+                              exceedsParentDrift
+                                ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            Use {suggestedOh}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {stTiePoint && (
+                      <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        Tie-In @ {Math.round(stTiePoint.mdFt).toLocaleString()}&apos; MD · TVD{' '}
+                        {Math.round(stTiePoint.tvdFt).toLocaleString()}&apos; · INC{' '}
+                        {stTiePoint.incDeg.toFixed(1)}° · AZI {stTiePoint.aziDeg.toFixed(1)}°
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Completion String Path Selector */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        Completion String Path:
+                      </span>
+                      <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => updateSidetrack({ completionBranch: 'sidetrack' })}
+                          className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
+                            completionOnSt
+                              ? 'bg-teal-700 text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {sidetrack.label || 'ST-1'} Sidetrack
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSidetrack({ completionBranch: 'parent' })}
+                          className={`px-2.5 py-1 rounded font-medium transition-colors cursor-pointer ${
+                            !completionOnSt
+                              ? 'bg-slate-800 dark:bg-slate-700 text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          Parent Hole
+                        </button>
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {completionOnSt
+                        ? `Tubing & pumps route through the window into ${sidetrack.label || 'ST-1'} below ${sidetrack.topOfWindowMdFt.toLocaleString()}' MD.`
+                        : 'Tubing & pumps remain inside the original parent wellbore.'}
+                    </span>
+                  </div>
                 </div>
-              )}
-            </div>
+              );
+            })()}
 
             {/* Sidetrack Deviation Survey Input */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-3 border-t border-slate-200 dark:border-slate-800">
@@ -1211,146 +1402,232 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
               </div>
 
               <div className="overflow-auto border border-slate-200 dark:border-slate-800 rounded-lg">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-                    <tr>
-                      <th className="py-1.5 px-2">Size</th>
-                      <th className="py-1.5 px-2">Wt (ppf)</th>
-                      <th className="py-1.5 px-2">Grade</th>
-                      <th className="py-1.5 px-2 text-center">Liner?</th>
-                      <th className="py-1.5 px-2">Top / TOL MD</th>
-                      <th className="py-1.5 px-2">Shoe MD</th>
-                      <th className="py-1.5 px-2">Drift ID</th>
-                      <th className="py-1.5 px-2">Section Name</th>
-                      <th className="py-1.5 px-2 text-center">Color</th>
-                      <th className="py-1.5 px-2 w-8" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
-                    {sidetrack.casings.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={10}
-                          className="py-3 px-3 text-center text-[11px] text-slate-500 dark:text-slate-400"
-                        >
-                          No sidetrack casing or liner strings yet — the sidetrack renders as open hole unless you add a liner/casing above.
-                        </td>
-                      </tr>
-                    ) : (
-                      sidetrack.casings.map((csg) => (
-                        <tr key={csg.id}>
-                          <td className="py-1 px-1.5 w-20">
-                            <input
-                              type="text"
-                              value={csg.size}
-                              onChange={(e) => updateStCasing(csg.id, { size: e.target.value })}
-                              className={inputBase}
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 w-16">
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.1"
-                              value={csg.weightPpf}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, {
-                                  weightPpf: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
-                              className={`${inputBase} text-right`}
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 w-20">
-                            <input
-                              type="text"
-                              value={csg.grade}
-                              onChange={(e) => updateStCasing(csg.id, { grade: e.target.value })}
-                              className={inputBase}
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(csg.isLiner)}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, { isLiner: e.target.checked })
-                              }
-                              className="accent-teal-700"
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 w-24">
-                            <input
-                              type="number"
-                              disabled={!csg.isLiner}
-                              value={csg.isLiner ? csg.topDepthFt ?? sidetrack.topOfWindowMdFt : 0}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, {
-                                  topDepthFt: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
-                              className={`${inputBase} text-right disabled:opacity-45`}
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 w-24">
-                            <input
-                              type="number"
-                              value={csg.shoeDepthFt}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, {
-                                  shoeDepthFt: Math.max(0, Number(e.target.value) || 0),
-                                })
-                              }
-                              className={`${inputBase} text-right`}
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 w-20">
-                            <input
-                              type="text"
-                              value={csg.driftIdIn}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, { driftIdIn: e.target.value })
-                              }
-                              className={`${inputBase} text-right`}
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 min-w-[120px]">
-                            <input
-                              type="text"
-                              value={csg.sectionLabel}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, { sectionLabel: e.target.value })
-                              }
-                              className="w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 text-center">
-                            <input
-                              type="color"
-                              value={`#${csg.colorHex.replace('#', '')}`}
-                              onChange={(e) =>
-                                updateStCasing(csg.id, {
-                                  colorHex: e.target.value.replace('#', '').toUpperCase(),
-                                })
-                              }
-                              className="w-7 h-6 rounded border border-slate-300 cursor-pointer bg-transparent"
-                            />
-                          </td>
-                          <td className="py-1 px-1.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => removeStCasing(csg.id)}
-                              aria-label="Remove sidetrack casing"
-                              className="text-slate-400 hover:text-red-600 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
+                {(() => {
+                  const stOhDia = parseFractionInches(sidetrack.openHoleSizeIn);
+                  const enclosing = getEnclosingParentCasingAtMd(sidetrack.topOfWindowMdFt);
+                  const maxFitOd = Math.min(
+                    stOhDia > 0 ? stOhDia - 0.2 : Number.POSITIVE_INFINITY,
+                    enclosing?.driftIn ? enclosing.driftIn - 0.15 : Number.POSITIVE_INFINITY
+                  );
+                  const fittingPresets = STANDARD_CASING_CATALOG.filter(
+                    (s) => parseFractionInches(s.size) <= maxFitOd + 0.01
+                  );
+                  const otherPresets = STANDARD_CASING_CATALOG.filter(
+                    (s) => parseFractionInches(s.size) > maxFitOd + 0.01
+                  );
+
+                  return (
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                        <tr>
+                          <th className="py-1.5 px-2 min-w-[155px]">API 5CT Preset</th>
+                          <th className="py-1.5 px-2">Size</th>
+                          <th className="py-1.5 px-2">Wt (ppf)</th>
+                          <th className="py-1.5 px-2">Grade</th>
+                          <th className="py-1.5 px-2 text-center">Liner?</th>
+                          <th className="py-1.5 px-2">Top / TOL MD</th>
+                          <th className="py-1.5 px-2">Shoe MD</th>
+                          <th className="py-1.5 px-2">Drift ID</th>
+                          <th className="py-1.5 px-2">Section Name</th>
+                          <th className="py-1.5 px-2 text-center">Color</th>
+                          <th className="py-1.5 px-2 w-8" />
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                        {sidetrack.casings.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={11}
+                              className="py-3 px-3 text-center text-[11px] text-slate-500 dark:text-slate-400"
+                            >
+                              No sidetrack casing or liner strings yet — the sidetrack renders as open hole unless you add a liner/casing above.
+                            </td>
+                          </tr>
+                        ) : (
+                          sidetrack.casings.map((csg) => {
+                            const matchedPreset = STANDARD_CASING_CATALOG.find(
+                              (p) =>
+                                p.size === csg.size &&
+                                Math.abs(p.weightPpf - csg.weightPpf) < 0.05 &&
+                                p.grade === csg.grade
+                            );
+                            const lapFt =
+                              csg.isLiner && csg.topDepthFt !== undefined
+                                ? Math.round(sidetrack.topOfWindowMdFt - csg.topDepthFt)
+                                : 0;
+
+                            return (
+                              <tr key={csg.id}>
+                                <td className="py-1 px-1.5 min-w-[155px]">
+                                  <select
+                                    value={matchedPreset?.id ?? ''}
+                                    onChange={(e) => {
+                                      const spec = STANDARD_CASING_CATALOG.find(
+                                        (p) => p.id === e.target.value
+                                      );
+                                      if (!spec) return;
+                                      updateStCasing(csg.id, {
+                                        size: spec.size,
+                                        weightPpf: spec.weightPpf,
+                                        grade: spec.grade,
+                                        driftIdIn: spec.driftIdIn,
+                                      });
+                                    }}
+                                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200 focus:outline-none focus:border-teal-600"
+                                  >
+                                    <option value="">Custom API 5CT…</option>
+                                    {fittingPresets.length > 0 && (
+                                      <optgroup label={`Fits ${sidetrack.openHoleSizeIn || 'ST'} Hole`}>
+                                        {fittingPresets.map((spec) => (
+                                          <option key={spec.id} value={spec.id}>
+                                            {spec.size} · {spec.weightPpf}# · {spec.grade}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {otherPresets.length > 0 && (
+                                      <optgroup label="Other API 5CT Sizes">
+                                        {otherPresets.map((spec) => (
+                                          <option key={spec.id} value={spec.id}>
+                                            {spec.size} · {spec.weightPpf}# · {spec.grade}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                  </select>
+                                </td>
+                                <td className="py-1 px-1.5 w-20">
+                                  <input
+                                    type="text"
+                                    value={csg.size}
+                                    onChange={(e) => updateStCasing(csg.id, { size: e.target.value })}
+                                    className={inputBase}
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 w-20">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.1"
+                                    value={csg.weightPpf}
+                                    onChange={(e) =>
+                                      updateStCasing(csg.id, {
+                                        weightPpf: Math.max(0, Number(e.target.value) || 0),
+                                      })
+                                    }
+                                    className={`${inputBase} text-right`}
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 w-20">
+                                  <input
+                                    type="text"
+                                    value={csg.grade}
+                                    onChange={(e) => updateStCasing(csg.id, { grade: e.target.value })}
+                                    className={inputBase}
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(csg.isLiner)}
+                                    onChange={(e) => {
+                                      const nextIsLiner = e.target.checked;
+                                      const nextTop = nextIsLiner
+                                        ? csg.topDepthFt && csg.topDepthFt > 0
+                                          ? csg.topDepthFt
+                                          : Math.max(0, Math.round(sidetrack.topOfWindowMdFt - 300))
+                                        : 0;
+                                      updateStCasing(csg.id, {
+                                        isLiner: nextIsLiner,
+                                        topDepthFt: nextTop,
+                                        top: nextIsLiner ? `TOL ${nextTop.toLocaleString()}'` : 'Surface',
+                                      });
+                                    }}
+                                    className="accent-teal-700"
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 w-24">
+                                  <input
+                                    type="number"
+                                    disabled={!csg.isLiner}
+                                    value={csg.isLiner ? csg.topDepthFt ?? sidetrack.topOfWindowMdFt : 0}
+                                    onChange={(e) => {
+                                      const v = Math.max(0, Number(e.target.value) || 0);
+                                      updateStCasing(csg.id, {
+                                        topDepthFt: v,
+                                        top: `TOL ${v.toLocaleString()}'`,
+                                      });
+                                    }}
+                                    className={`${inputBase} text-right disabled:opacity-45`}
+                                  />
+                                  {csg.isLiner && lapFt > 0 && (
+                                    <div className="text-[9.5px] font-mono text-teal-700 dark:text-teal-400 text-right mt-0.5">
+                                      {lapFt.toLocaleString()}&apos; lap
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-1 px-1.5 w-24">
+                                  <input
+                                    type="number"
+                                    value={csg.shoeDepthFt}
+                                    onChange={(e) =>
+                                      updateStCasing(csg.id, {
+                                        shoeDepthFt: Math.max(0, Number(e.target.value) || 0),
+                                      })
+                                    }
+                                    className={`${inputBase} text-right`}
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 w-20">
+                                  <input
+                                    type="text"
+                                    value={csg.driftIdIn}
+                                    onChange={(e) =>
+                                      updateStCasing(csg.id, { driftIdIn: e.target.value })
+                                    }
+                                    className={`${inputBase} text-right`}
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 min-w-[120px]">
+                                  <input
+                                    type="text"
+                                    value={csg.sectionLabel}
+                                    onChange={(e) =>
+                                      updateStCasing(csg.id, { sectionLabel: e.target.value })
+                                    }
+                                    className="w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 text-center">
+                                  <input
+                                    type="color"
+                                    value={`#${csg.colorHex.replace('#', '')}`}
+                                    onChange={(e) =>
+                                      updateStCasing(csg.id, {
+                                        colorHex: e.target.value.replace('#', '').toUpperCase(),
+                                      })
+                                    }
+                                    className="w-7 h-6 rounded border border-slate-300 cursor-pointer bg-transparent"
+                                  />
+                                </td>
+                                <td className="py-1 px-1.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => removeStCasing(csg.id)}
+                                    aria-label="Remove sidetrack casing"
+                                    className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  );
+                })()}
               </div>
             </div>
           </div>

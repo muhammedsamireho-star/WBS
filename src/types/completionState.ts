@@ -353,6 +353,15 @@ export function isItemOnSidetrack(
   return Boolean(sidetrack?.enabled && branch === 'sidetrack');
 }
 
+export function isCompletionOnSidetrack(
+  sidetrack?: SidetrackSpec | null
+): boolean {
+  if (!sidetrack?.enabled) return false;
+  return sidetrack.completionBranch
+    ? sidetrack.completionBranch === 'sidetrack'
+    : sidetrack.abandonParentBelowWindow;
+}
+
 export interface EditableOpenHoleRow {
   id: string;
   /** Hole / bit diameter string (e.g. '12 1/4"', '8 1/2"', '6 1/8"') */
@@ -388,6 +397,8 @@ export interface SidetrackSpec {
   bottomOfWindowMdFt?: number;
   whipstockDepthFt?: number;
   abandonParentBelowWindow: boolean;
+  /** Which borehole leg the tubing/completion string runs into below Top of Window */
+  completionBranch?: HoleBranch;
   tdMdFt: number;
   pbtdFt?: number;
   openHoleSizeIn?: string;

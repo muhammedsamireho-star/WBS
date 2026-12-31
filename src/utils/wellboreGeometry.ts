@@ -130,13 +130,53 @@ export function getComponentOdInches(
 }
 
 /**
+ * Smooth, strictly monotonic standalone borehole half-width (SVG px) for a given diameter in inches,
+ * anchored at ~30px for 8-1/2" so every standard oilfield hole/casing size has clearly visible width:
+ *  - 36"    -> ~58.9 px
+ *  - 26"    -> ~52.4 px
+ *  - 17-1/2"-> ~44.4 px
+ *  - 12-1/4"-> ~37.3 px
+ *  - 8-1/2" -> ~30.0 px
+ *  - 6-1/2" -> ~23.1 px
+ *  - 6-1/8" -> ~21.8 px
+ *  - 4-3/4" -> ~17.1 px
+ *  - 3-7/8" -> ~14.0 px
+ */
+export function computeStandaloneBoreHalfWidthSvg(diaIn: number): number {
+  const d = Math.max(2.0, Math.min(42, diaIn));
+  const raw =
+    d <= 8.5
+      ? 30 * Math.pow(d / 8.5, 0.97)
+      : 30 + 20.0 * Math.log(d / 8.5);
+  return Math.max(10, Math.min(60, raw));
+}
+
+/**
  * Concentric casing half-widths in SVG pixels (outermost -> innermost),
  * smoothly supporting 1..5+ casing strings (e.g. 20" -> 13-3/8" -> 9-5/8" -> 7" -> 5" Liner)
  * while keeping enough inner bore width for proportional tubing & tools.
+ * When `count === 1` and casing size is provided, scales proportionally to its true OD
+ * (e.g. 20" wider than 13-3/8" wider than 7" wider than 4-1/2").
  */
-export function computeSvgCasingHalfWidths(count: number): number[] {
+export function computeSvgCasingHalfWidths(
+  count: number,
+  casingSizes?: Array<string | number>
+): number[] {
   if (count <= 0) return [];
-  if (count === 1) return [34];
+  if (count === 1) {
+    const rawSize = casingSizes?.[0];
+    const odIn =
+      typeof rawSize === 'number'
+        ? rawSize
+        : typeof rawSize === 'string'
+        ? parseFractionInches(rawSize)
+        : 0;
+    if (odIn > 0) {
+      const scaled = Math.max(18, Math.min(54, computeStandaloneBoreHalfWidthSvg(odIn)));
+      return [Number(scaled.toFixed(1))];
+    }
+    return [34];
+  }
   if (count === 2) return [48, 32];
   if (count === 3) return [56, 43, 30];
   if (count === 4) return [60, 49, 38, 27];
@@ -149,9 +189,11 @@ export function computeSvgCasingHalfWidths(count: number): number[] {
 
 /**
  * Computes physically faithful, diameter-proportional visual half-width for an Open Hole section
- * relative to the well's concentric casing strings (works identically for SVG pixels & Excel chart X-units).
+ * relative to the well's concentric casing strings (works identically for SVG pixels, Deviated canvas & Excel chart X-units).
  *
  * Physical guarantees:
+ *  - When no casings exist (`sortedCasings` empty), scales smoothly by true bit diameter using
+ *    `computeStandaloneBoreHalfWidthSvg(ohDia)` scaled to the caller's coordinate system (`refInnerHw / 28`).
  *  - If an open hole's diameter is LARGER than a casing OD (e.g. 8-1/2" OH vs 7" casing, or 12-1/4" OH vs 9-5/8" casing),
  *    the open hole ALWAYS renders strictly WIDER than that casing (interpolated between enclosing casings).
  *  - If an open hole's diameter is SMALLER than the innermost casing OD (e.g. 6-1/8" OH drilled below 7" shoe),
@@ -166,13 +208,14 @@ export function computeOpenHoleHalfWidth(
   >,
   casingHws: number[],
   ohTopFt?: number,
-  ohBotFt?: number
+  ohBotFt?: number,
+  refInnerHw?: number
 ): number {
   const ohDia =
     typeof ohSizeIn === 'number'
       ? ohSizeIn
       : parseFractionInches(ohSizeIn);
-  const innerHw = casingHws[casingHws.length - 1] ?? 28;
+  const innerHw = casingHws[casingHws.length - 1] ?? refInnerHw ?? 28;
   const pairs = sortedCasings
     .map((c, idx) => ({
       csg: c,
@@ -182,8 +225,14 @@ export function computeOpenHoleHalfWidth(
     .filter((p) => p.od > 0)
     .sort((a, b) => b.od - a.od);
 
-  if (pairs.length === 0 || ohDia <= 0) {
+  if (ohDia <= 0) {
     return innerHw;
+  }
+
+  if (pairs.length === 0) {
+    const scaleFactor = innerHw / 28;
+    const hw = computeStandaloneBoreHalfWidthSvg(ohDia) * scaleFactor;
+    return Number(Math.max(4, hw).toFixed(2));
   }
 
   const avgGap =
@@ -215,9 +264,9 @@ export function computeOpenHoleHalfWidth(
       }
     }
   } else {
-    // Open hole is genuinely smaller than the innermost casing (e.g. 6-1/8" OH below 7" shoe)
-    const ratio = Math.max(0.32, Math.min(0.95, ohDia / smallest.od));
-    hw = Math.max(innerHw * 0.48, smallest.hw * (0.56 + 0.4 * ratio));
+    // Open hole is genuinely smaller than the innermost casing (e.g. 6-1/2" vs 6-1/8" vs 4-3/4" below 7" shoe)
+    const ratio = Math.max(0.25, Math.min(0.96, ohDia / smallest.od));
+    hw = Math.max(innerHw * 0.36, smallest.hw * (0.38 + 0.58 * ratio));
     hw = Math.min(smallest.hw - Math.max(1.2, minStep * 0.45), hw);
   }
 
@@ -312,7 +361,8 @@ export function getWellboreHalfWidthAtDepth(
         casings,
         casingHws,
         oh.topDepthFt,
-        oh.bottomDepthFt
+        oh.bottomDepthFt,
+        defaultHw
       );
       if (hw < bestOhHw) bestOhHw = hw;
     }

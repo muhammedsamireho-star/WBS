@@ -14,7 +14,7 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { CompletionModel, ComputedCompletionModel } from '../types/completionState';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, isStandaloneFile, OperationType } from './firebase';
 
 export type CustomStandardCategory = 'tubing' | 'casing' | 'hanger' | 'packer' | 'lift';
 
@@ -107,6 +107,7 @@ function timestampToIso(ts: unknown): string {
 }
 
 export async function ensureUserWorkspaceProfile(): Promise<void> {
+  if (isStandaloneFile || !auth || !db) return;
   const user = auth.currentUser;
   if (!user || !user.uid) return;
   const path = `users/${user.uid}`;
@@ -138,6 +139,10 @@ export function subscribeUserWells(
   onData: (wells: CloudWellRecord[]) => void,
   onErr?: (err: Error) => void
 ): Unsubscribe {
+  if (isStandaloneFile || !db) {
+    onData([]);
+    return () => {};
+  }
   const path = `users/${uid}/wells`;
   const q = query(
     collection(db, 'users', uid, 'wells'),
@@ -180,6 +185,9 @@ export async function saveWellToCloud(
   model: CompletionModel,
   computed: ComputedCompletionModel
 ): Promise<string> {
+  if (isStandaloneFile || !auth || !db) {
+    throw new Error('Cloud Sync is unavailable in Offline Standalone Mode.');
+  }
   const user = auth.currentUser;
   if (!user) throw new Error('Sign in with Google to save wells to the cloud.');
   await ensureUserWorkspaceProfile();
@@ -234,6 +242,7 @@ export async function saveWellToCloud(
 }
 
 export async function deleteWellFromCloud(wellId: string): Promise<void> {
+  if (isStandaloneFile || !auth || !db) return;
   const user = auth.currentUser;
   if (!user) return;
   const path = `users/${user.uid}/wells/${wellId}`;
@@ -249,6 +258,10 @@ export function subscribeUserApiStandards(
   onData: (items: CloudApiStandardRecord[]) => void,
   onErr?: (err: Error) => void
 ): Unsubscribe {
+  if (isStandaloneFile || !db) {
+    onData([]);
+    return () => {};
+  }
   const path = `users/${uid}/standards`;
   const q = query(
     collection(db, 'users', uid, 'standards'),
@@ -292,6 +305,9 @@ export async function saveApiStandardToCloud(input: {
   label: string;
   spec: Record<string, string | number | boolean>;
 }): Promise<string> {
+  if (isStandaloneFile || !auth || !db) {
+    throw new Error('Cloud Sync is unavailable in Offline Standalone Mode.');
+  }
   const user = auth.currentUser;
   if (!user) throw new Error('Sign in with Google to save custom API standards to the cloud.');
   await ensureUserWorkspaceProfile();
@@ -338,6 +354,7 @@ export async function saveApiStandardToCloud(input: {
 }
 
 export async function deleteApiStandardFromCloud(standardId: string): Promise<void> {
+  if (isStandaloneFile || !auth || !db) return;
   const user = auth.currentUser;
   if (!user) return;
   const path = `users/${user.uid}/standards/${standardId}`;
@@ -349,6 +366,7 @@ export async function deleteApiStandardFromCloud(standardId: string): Promise<vo
 }
 
 export async function fetchCloudWellsOnce(uid: string): Promise<CloudWellRecord[]> {
+  if (isStandaloneFile || !db) return [];
   const path = `users/${uid}/wells`;
   try {
     const q = query(

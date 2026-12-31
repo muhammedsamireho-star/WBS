@@ -4,14 +4,16 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {viteSingleFile} from 'vite-plugin-singlefile';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   return {
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
@@ -47,7 +49,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['assets/aistudio/**'],
           cleanupOutdatedCaches: true,
@@ -114,6 +116,123 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'serve-standalone-shell-in-dev',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use('/__wbs-standalone-shell.html', (_req, res) => {
+            const distIndex = path.resolve(__dirname, 'dist/index.html');
+            if (!fs.existsSync(distIndex)) {
+              res.statusCode = 404;
+              res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+              res.end('Single-file bundle not built yet.');
+              return;
+            }
+            const html = fs.readFileSync(distIndex, 'utf8');
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(html);
+          });
+        },
+      },
+      ...(command === 'build'
+        ? [
+            {
+              name: 'escape-inline-script-tags',
+              apply: 'build' as const,
+              generateBundle(
+                _options: unknown,
+                bundle: Record<string, {type: string; code?: string}>,
+              ) {
+                for (const item of Object.values(bundle)) {
+                  if (item.type === 'chunk' && typeof item.code === 'string') {
+                    item.code = item.code.replace(/<\/(script)/gi, '<\\/$1');
+                  }
+                }
+              },
+            },
+            viteSingleFile({removeViteModuleLoader: false}),
+            {
+              name: 'verify-singlefile-inline-script',
+              enforce: 'post' as const,
+              apply: 'build' as const,
+              generateBundle(
+                _options: unknown,
+                bundle: Record<
+                  string,
+                  {type: string; source?: string | Uint8Array}
+                >,
+              ) {
+                const htmlAsset = bundle['index.html'];
+                if (
+                  !htmlAsset ||
+                  htmlAsset.type !== 'asset' ||
+                  typeof htmlAsset.source !== 'string'
+                ) {
+                  return;
+                }
+                const html = htmlAsset.source;
+                const modOpenMatch =
+                  /<script\b[^>]*\btype=["']module["'][^>]*>/i.exec(html);
+                if (!modOpenMatch || modOpenMatch.index === undefined) return;
+
+                const bodyStart = modOpenMatch.index + modOpenMatch[0].length;
+                const finalHeadClose = html.lastIndexOf('</head>');
+                const searchEnd =
+                  finalHeadClose > bodyStart ? finalHeadClose : html.length;
+                const lastCloseRel = html
+                  .slice(bodyStart, searchEnd)
+                  .toLowerCase()
+                  .lastIndexOf('</script>');
+                if (lastCloseRel < 0) return;
+
+                const bodyEnd = bodyStart + lastCloseRel;
+                const scriptBody = html.slice(bodyStart, bodyEnd);
+                // Escape any stray case-insensitive </script sequence inside the inlined JS body
+                if (/<\/script/i.test(scriptBody)) {
+                  const sanitizedBody = scriptBody.replace(
+                    /<\/(script)/gi,
+                    '<\\/$1',
+                  );
+                  htmlAsset.source =
+                    html.slice(0, bodyStart) +
+                    sanitizedBody +
+                    html.slice(bodyEnd);
+                }
+              },
+              closeBundle(error?: Error) {
+                if (error) return;
+                const distIndex = path.resolve(__dirname, 'dist/index.html');
+                if (!fs.existsSync(distIndex)) return;
+                const html = fs.readFileSync(distIndex, 'utf8');
+                const modOpenMatch =
+                  /<script\b[^>]*\btype=["']module["'][^>]*>/i.exec(html);
+                if (!modOpenMatch || modOpenMatch.index === undefined) return;
+
+                const bodyStart = modOpenMatch.index + modOpenMatch[0].length;
+                const finalHeadClose = html.lastIndexOf('</head>');
+                const searchEnd =
+                  finalHeadClose > bodyStart ? finalHeadClose : html.length;
+                const lastCloseRel = html
+                  .slice(bodyStart, searchEnd)
+                  .toLowerCase()
+                  .lastIndexOf('</script>');
+                if (lastCloseRel < 0) {
+                  throw new Error(
+                    'Single-file verification failed: missing closing </script> for inlined module bundle in dist/index.html.',
+                  );
+                }
+                const scriptBody = html.slice(bodyStart, bodyStart + lastCloseRel);
+                if (/<\/script/i.test(scriptBody)) {
+                  throw new Error(
+                    'Single-file verification failed: unescaped </script> detected inside inlined <script type="module"> body in dist/index.html.',
+                  );
+                }
+              },
+            },
+          ]
+        : []),
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.

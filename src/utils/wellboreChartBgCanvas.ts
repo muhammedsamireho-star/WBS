@@ -1,5 +1,9 @@
 import { ComputedCompletionModel } from '../types/completionState';
 import { ComputedTrajectory } from './directionalSurvey';
+import {
+  computeStandaloneBoreHalfWidthSvg,
+  parseFractionInches,
+} from './wellboreGeometry';
 
 /**
  * Shared coordinate constants between the calibrated high-DPI wellbore
@@ -48,9 +52,28 @@ export function computeChartAxisScale(
   return { niceStep, yMin, yMax, maxDepthVal };
 }
 
-export function computeCasingHalfWidths(count: number): number[] {
+export function computeCasingHalfWidths(
+  count: number,
+  casingSizes?: Array<string | number>
+): number[] {
   if (count <= 0) return [];
-  if (count === 1) return [20];
+  if (count === 1) {
+    const rawSize = casingSizes?.[0];
+    const odIn =
+      typeof rawSize === 'number'
+        ? rawSize
+        : typeof rawSize === 'string'
+        ? parseFractionInches(rawSize)
+        : 0;
+    if (odIn > 0) {
+      const scaled = Math.max(
+        12,
+        Math.min(34, computeStandaloneBoreHalfWidthSvg(odIn) * 0.62)
+      );
+      return [Number(scaled.toFixed(1))];
+    }
+    return [20];
+  }
   const arr: number[] = [];
   for (let i = 0; i < count; i++) {
     arr.push(Math.round(38 - (i / (count - 1)) * 24));

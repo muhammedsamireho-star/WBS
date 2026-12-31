@@ -18,6 +18,13 @@ export const PWAInstallButton: React.FC = () => {
   const [showGuide, setShowGuide] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const isStandaloneFile =
+    typeof window !== 'undefined' && window.location.protocol === 'file:';
+
+  if (isStandaloneFile) {
+    return null;
+  }
+
   if (isInstalled) {
     return (
       <span className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 whitespace-nowrap shrink-0">

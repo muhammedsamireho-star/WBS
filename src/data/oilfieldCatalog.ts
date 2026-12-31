@@ -8728,6 +8728,7 @@ export const STANDARD_OPEN_HOLE_SIZES: StandardOpenHoleSizeSpec[] = [
   { size: '4 3/4"', diameterIn: 4.75, typicalCasingInside: '3-1/2" Liner (below 5-1/2" CSG)' },
   { size: '4 1/8"', diameterIn: 4.125, typicalCasingInside: 'Slimhole (below 5" Liner)' },
   { size: '3 7/8"', diameterIn: 3.875, typicalCasingInside: 'Slimhole (below 4-1/2" Liner)' },
+  { size: '3 3/4"', diameterIn: 3.75, typicalCasingInside: 'Slimhole (below 4-1/2" Heavy Liner)' },
 ];
 
 /** Suggests the largest standard API bit/hole size drilled BELOW a given casing (strictly passes through drift ID) */
@@ -8736,7 +8737,7 @@ export function suggestBitSizeBelowCasing(casingOdIn: number, casingDriftIn?: nu
     const descSizes = [...STANDARD_OPEN_HOLE_SIZES].sort((a, b) => b.diameterIn - a.diameterIn);
     const passing = descSizes.find((s) => s.diameterIn <= casingDriftIn - 0.02);
     if (passing) return passing.size;
-    return '3 7/8"';
+    return '3 3/4"';
   }
   if (casingOdIn >= 28) return '26"';
   if (casingOdIn >= 18.5) return '17 1/2"';

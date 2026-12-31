@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
+  Auth,
   GoogleAuthProvider,
   getAuth,
   signInWithPopup,
@@ -16,35 +17,46 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+export const isStandaloneFile =
+  typeof window !== 'undefined' && window.location.protocol === 'file:';
 
-let firestoreInstance: Firestore;
-try {
-  firestoreInstance = initializeFirestore(
-    app,
-    {
-      experimentalAutoDetectLongPolling: true,
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-    },
-    firebaseConfig.firestoreDatabaseId
-  );
-} catch {
+let firestoreInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+let googleProviderInstance: GoogleAuthProvider | null = null;
+
+if (!isStandaloneFile) {
+  const app = initializeApp(firebaseConfig);
+
   try {
     firestoreInstance = initializeFirestore(
       app,
-      { experimentalAutoDetectLongPolling: true },
+      {
+        experimentalAutoDetectLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      firestoreInstance = initializeFirestore(
+        app,
+        { experimentalAutoDetectLongPolling: true },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
+
+  authInstance = getAuth(app);
+  googleProviderInstance = new GoogleAuthProvider();
 }
 
-export const db = firestoreInstance;
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
+export const db: Firestore | null = firestoreInstance;
+export const auth: Auth | null = authInstance;
+export const googleProvider: GoogleAuthProvider | null = googleProviderInstance;
 
 export enum OperationType {
   CREATE = 'create',
@@ -77,16 +89,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const currentUser = auth?.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -99,14 +112,19 @@ export function handleFirestoreError(
 }
 
 export async function signInWithGoogle(): Promise<void> {
+  if (isStandaloneFile || !auth || !googleProvider) {
+    throw new Error('Cloud Sync is unavailable in Offline Standalone Mode.');
+  }
   await signInWithPopup(auth, googleProvider);
 }
 
 export async function signOutUser(): Promise<void> {
+  if (isStandaloneFile || !auth) return;
   await signOut(auth);
 }
 
 async function testConnection(): Promise<void> {
+  if (isStandaloneFile || !db) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return;
   }
@@ -119,4 +137,6 @@ async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+if (!isStandaloneFile) {
+  void testConnection();
+}

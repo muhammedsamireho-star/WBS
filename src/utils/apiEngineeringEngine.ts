@@ -387,7 +387,14 @@ export function evaluateWellboreIntegrity(
     isLiner: boolean;
     casingDriftIn: number;
     clearanceIn: number;
+    isPackerOrTac: boolean;
+    passMinIn: number;
+    warnMinIn: number;
+    verdict: IntegrityVerdict;
   }
+
+  const verdictRank = (v: IntegrityVerdict): number =>
+    v === 'FAIL' ? 2 : v === 'WARN' ? 1 : 0;
 
   let governingDrift: GoverningDriftMatch | null = null;
   for (const item of parsedToolOds) {
@@ -398,15 +405,37 @@ export function evaluateWellboreIntegrity(
       cur.driftIn < best.driftIn ? cur : best
     );
     const clearanceIn = Number((tightestCasing.driftIn - item.od).toFixed(3));
-    if (!governingDrift || clearanceIn < governingDrift.clearanceIn) {
-      governingDrift = {
-        row: item.row,
-        od: item.od,
-        casing: tightestCasing.casing,
-        isLiner: tightestCasing.isLiner,
-        casingDriftIn: tightestCasing.driftIn,
-        clearanceIn,
-      };
+    const isPackerOrTac = item.row.kind === 'packer' || item.row.kind === 'tac';
+    // OEM casing-sized packers/TACs are engineered for tight running clearance (>=0.06" PASS, >=0.02" WARN)
+    // Pumps, couplings, and other downhole tools require standard annular running clearance (>=0.35" PASS, >=0.12" WARN)
+    const passMinIn = isPackerOrTac ? 0.06 : 0.35;
+    const warnMinIn = isPackerOrTac ? 0.02 : 0.12;
+    const verdict: IntegrityVerdict =
+      clearanceIn >= passMinIn ? 'PASS' : clearanceIn >= warnMinIn ? 'WARN' : 'FAIL';
+
+    const candidate: GoverningDriftMatch = {
+      row: item.row,
+      od: item.od,
+      casing: tightestCasing.casing,
+      isLiner: tightestCasing.isLiner,
+      casingDriftIn: tightestCasing.driftIn,
+      clearanceIn,
+      isPackerOrTac,
+      passMinIn,
+      warnMinIn,
+      verdict,
+    };
+
+    if (!governingDrift) {
+      governingDrift = candidate;
+    } else {
+      const candRank = verdictRank(candidate.verdict);
+      const curRank = verdictRank(governingDrift.verdict);
+      const candMargin = candidate.clearanceIn - candidate.passMinIn;
+      const curMargin = governingDrift.clearanceIn - governingDrift.passMinIn;
+      if (candRank > curRank || (candRank === curRank && candMargin < curMargin)) {
+        governingDrift = candidate;
+      }
     }
   }
 
@@ -420,14 +449,14 @@ export function evaluateWellboreIntegrity(
   const driftClearanceIn = governingDrift ? governingDrift.clearanceIn : null;
 
   if (governingDrift && driftClearanceIn !== null) {
-    const driftVerdict: IntegrityVerdict =
-      driftClearanceIn >= 0.35 ? 'PASS' : driftClearanceIn >= 0.12 ? 'WARN' : 'FAIL';
     checks.push({
       id: 'drift-clearance',
       title: 'Radial Drift Clearance',
       valueText: `${driftClearanceIn.toFixed(3)}" (${driftClearanceIn >= 0 ? '+' : ''}${(driftClearanceIn / 2).toFixed(3)}"/side)`,
-      thresholdText: `Tool OD ${governingDrift.od.toFixed(3)}" vs ${governingDrift.casing.size} Drift ${governingDrift.casingDriftIn.toFixed(3)}"`,
-      verdict: driftVerdict,
+      thresholdText: `Tool OD ${governingDrift.od.toFixed(3)}" vs ${governingDrift.casing.size} Drift ${governingDrift.casingDriftIn.toFixed(3)}"${
+        governingDrift.isPackerOrTac ? ' (Packer/TAC ≥0.06")' : ''
+      }`,
+      verdict: governingDrift.verdict,
       detail: `Governing: ${governingDrift.row.description} (@ ${governingDrift.row.topDepthFt.toLocaleString()}'–${governingDrift.row.bottomDepthFt.toLocaleString()}' MD) inside ${governingDrift.casing.size} ${governingDrift.isLiner ? 'liner' : 'casing'}`,
     });
   }

@@ -42,6 +42,7 @@ import {
   computeCompletionModel,
   createBlankCompletionModel,
   inferStandardRodLengthFt,
+  isCompletionOnSidetrack,
   isItemOnSidetrack,
   getPerfStatusPalette,
   renumberTubingRows,
@@ -60,7 +61,12 @@ import {
   resolveToolDriftIdIn,
 } from '../data/oilfieldCatalog';
 import { evaluateWellboreIntegrity } from '../utils/apiEngineeringEngine';
-import { auth, signInWithGoogle, signOutUser } from '../services/firebase';
+import {
+  auth,
+  isStandaloneFile,
+  signInWithGoogle,
+  signOutUser,
+} from '../services/firebase';
 import {
   CloudApiStandardRecord,
   CloudWellRecord,
@@ -92,7 +98,11 @@ import {
   renderSvgElementToImage,
   renderSvgRegionToPngBytes,
 } from '../utils/exportMultiFormat';
-import { exportStandaloneEditableHtml } from '../utils/exportEditableHtml';
+import {
+  EMBEDDED_MODEL_SCRIPT_ID,
+  exportStandaloneEditableHtml,
+  StandaloneExportUnavailableError,
+} from '../utils/exportEditableHtml';
 import {
   ElHamraLogoSvg,
   LogoThemeVariant,
@@ -108,12 +118,16 @@ import {
   computeSvgCasingHalfWidths,
   computeVisualStringLayout,
   getCasingRunInfo,
+  getComponentOdInches,
   getWellboreHalfWidthAtDepth,
+  parseFractionInches,
+  pipeHalfWidthSvg,
+  toolHalfWidthSvg,
 } from '../utils/wellboreGeometry';
 
 const SVG_W = 1120;
 const BASE_SVG_H = 1560;
-const CX = 166;
+const BASE_CX = 166;
 const TOP_Y = 294;
 
 interface ProposedWellboreSketchProps {
@@ -137,7 +151,22 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const wellMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const [model, setModelRaw] = useState<CompletionModel>(() => createBlankCompletionModel());
+  const [model, setModelRaw] = useState<CompletionModel>(() => {
+    if (typeof document !== 'undefined') {
+      const embeddedEl = document.getElementById(EMBEDDED_MODEL_SCRIPT_ID);
+      const rawJson = embeddedEl?.textContent?.trim();
+      if (rawJson) {
+        try {
+          const parsed: unknown = JSON.parse(rawJson);
+          const sanitized = sanitizeCompletionModel(parsed);
+          if (sanitized) return sanitized;
+        } catch (err) {
+          console.warn('Failed to parse embedded WBS model:', err);
+        }
+      }
+    }
+    return createBlankCompletionModel();
+  });
   const modelRef = useRef<CompletionModel>(model);
   modelRef.current = model;
   const historyPastRef = useRef<CompletionModel[]>([]);
@@ -416,6 +445,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   );
 
   useEffect(() => {
+    if (isStandaloneFile || !auth) {
+      setAuthReady(true);
+      setCloudUser(null);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (user) => {
       setCloudUser(user);
       setAuthReady(true);
@@ -522,6 +556,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
   const activeSidetrack = computed.sidetrack?.enabled ? computed.sidetrack : null;
   const sidetrackCasings = activeSidetrack?.casings ?? [];
+  // International petroleum schematic convention: when parent hole is abandoned below T.O.W,
+  // render the ACTIVE ST-1 wellbore 100% straight down the shifted centerline (CX + 22)
+  // and peel the ABANDONED Original Hole off to the left as a smooth muted stub!
+  const isActiveStraightSt = Boolean(
+    activeSidetrack && activeSidetrack.abandonParentBelowWindow
+  );
+  const CX = isActiveStraightSt ? BASE_CX + 22 : BASE_CX;
 
   const maxDepthFt = useMemo(() => {
     const stDepths = activeSidetrack
@@ -530,6 +571,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           activeSidetrack.bottomOfWindowMdFt ?? activeSidetrack.topOfWindowMdFt,
           activeSidetrack.whipstockDepthFt ?? activeSidetrack.topOfWindowMdFt,
           activeSidetrack.tdMdFt,
+          sidetrackTrajectory?.tdMdFt ?? 0,
           ...activeSidetrack.casings.map((c) => c.shoeDepthFt),
         ]
       : [];
@@ -544,7 +586,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       ...stDepths,
       1000
     );
-  }, [computed, activeSidetrack]);
+  }, [computed, activeSidetrack, sidetrackTrajectory?.tdMdFt]);
 
   // Dynamic table & plate height layout so Pump Specs + larger print-ready fonts NEVER overlap
   const tbgTableTop = 274;
@@ -628,16 +670,20 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   );
 
   const casingHalfWidths = useMemo(
-    () => computeSvgCasingHalfWidths(sortedCasings.length),
-    [sortedCasings.length]
+    () =>
+      computeSvgCasingHalfWidths(
+        sortedCasings.length,
+        sortedCasings.map((c) => c.size)
+      ),
+    [sortedCasings]
   );
   const prodHw =
     sortedCasings.length > 0
       ? casingHalfWidths[Math.min(sortedCasings.length - 1, casingHalfWidths.length - 1)]
-      : 30;
+      : 28;
 
-  // Resolves the exact enclosing casing, liner, or open-hole half-width at any MD
-  const getBoreHwAtDepth = (depthFt: number): number =>
+  // Resolves enclosing parent-hole casing, liner, or open-hole half-width at any MD
+  const getParentBoreHwAtDepth = (depthFt: number): number =>
     getWellboreHalfWidthAtDepth(
       depthFt,
       sortedCasings,
@@ -646,21 +692,525 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       prodHw
     ).halfWidth;
 
-  // Visual vertical bounds of each perforation interval (used to prevent bridge plugs from crowding perfs)
-  const perfVisualRanges = computed.perforations.map((perf) => {
-    const y1 = depthToY(perf.fromFt);
-    const y2 = depthToY(perf.toFt);
-    const rawH = Math.max(0, y2 - y1);
-    const trueH = Math.max(10, rawH);
-    const topY = rawH < 10 ? (y1 + y2) / 2 - trueH / 2 : y1;
-    return { fromFt: perf.fromFt, toFt: perf.toFt, topY, botY: topY + trueH };
-  });
+  // Shared vertical Sidetrack (ST) geometry model:
+  //  - Standard Sidetrack (`isActiveStraightSt`): ACTIVE ST-1 runs 100% straight down `CX = 188`,
+  //    while the ABANDONED Original Hole peels off cleanly to the left along a single smooth cubic Bézier stub!
+  //  - Dual-Branch (`!isActiveStraightSt`): Parent stays straight down `CX = 166` and ST-1 curves smoothly right.
+  interface VertStPt {
+    mdFt: number;
+    sx: number;
+    sy: number;
+    tx: number;
+    ty: number;
+    nx: number;
+    ny: number;
+    angleDeg: number;
+  }
+
+  const stGeom = useMemo(() => {
+    if (!activeSidetrack) return null;
+    const stLabel = activeSidetrack.label || 'ST-1';
+    const winTopMd = activeSidetrack.topOfWindowMdFt;
+    const winBotMd = Math.max(
+      winTopMd + 10,
+      activeSidetrack.bottomOfWindowMdFt ?? winTopMd + 18
+    );
+    const whipMd = Math.max(winBotMd, activeSidetrack.whipstockDepthFt ?? winBotMd + 6);
+    const stTdMd = Math.max(
+      winBotMd + 50,
+      activeSidetrack.tdMdFt,
+      sidetrackTrajectory?.tdMdFt ?? 0,
+      ...activeSidetrack.casings.map((c) => c.shoeDepthFt)
+    );
+
+    const winTopY = Math.max(TOP_Y + 14, depthToY(winTopMd));
+    const winBotY = Math.max(winTopY + 18, depthToY(winBotMd));
+    // Physical base of whipstock + anchor foot (or kick-off cement plug) strictly below window
+    const whipBaseY =
+      activeSidetrack.method === 'whipstock_window'
+        ? Math.max(winBotY + 14, depthToY(whipMd) + 10)
+        : Math.max(winBotY + 18, depthToY(whipMd) + 8);
+    const whipBaseMdFt = Math.max(
+      whipMd,
+      ((whipBaseY - TOP_Y) / Math.max(1, plotH)) * maxDepthFt
+    );
+    const parentBottomY = Math.max(whipBaseY + 26, depthToY(computed.header.tdMdFt));
+
+    // Resolve enclosing parent casing OD & half-width at Top of Window
+    const coveringParent = sortedCasings
+      .map((c) => ({
+        csg: c,
+        run: getCasingRunInfo(c),
+        odIn: parseFractionInches(c.size),
+      }))
+      .filter((x) => winTopMd >= x.run.topDepthFt - 0.5 && winTopMd <= x.csg.shoeDepthFt + 0.5)
+      .sort((a, b) => (a.odIn || 99) - (b.odIn || 99))[0];
+    const fallbackParent = sortedCasings[sortedCasings.length - 1];
+    const parentCsgOdIn =
+      (coveringParent?.odIn && coveringParent.odIn > 0
+        ? coveringParent.odIn
+        : parseFractionInches(fallbackParent?.size)) || 7;
+    const parentCsgAtWinSize =
+      coveringParent?.csg.size || fallbackParent?.size || '';
+
+    const stWinHw = getParentBoreHwAtDepth(winTopMd);
+    const exitWallX = CX + stWinHw;
+
+    // Proportional ST Open Hole half-width from true inch diameter
+    const stOhDiaIn =
+      parseFractionInches(activeSidetrack.openHoleSizeIn) || Math.max(3.75, parentCsgOdIn * 0.84);
+    const openHw = isActiveStraightSt
+      ? Math.max(
+          Math.min(11, stWinHw - 2.5),
+          Math.min(
+            stWinHw - 2.2,
+            computeOpenHoleHalfWidth(
+              stOhDiaIn,
+              sortedCasings,
+              casingHalfWidths,
+              undefined,
+              undefined,
+              prodHw
+            )
+          )
+        )
+      : Math.max(
+          6.5,
+          Math.min(stWinHw - 2.2, stWinHw * (stOhDiaIn / parentCsgOdIn))
+        );
+
+    // Sort ST casings/liners by LARGEST OD first, then shallower shoe first so concentric strings never invert
+    const stSortedCasings = [...activeSidetrack.casings].sort((a, b) => {
+      const odA = parseFractionInches(a.size) || 0;
+      const odB = parseFractionInches(b.size) || 0;
+      if (Math.abs(odB - odA) > 0.01) return odB - odA;
+      return a.shoeDepthFt - b.shoeDepthFt;
+    });
+
+    // Compute strictly monotonic proportional half-widths for each ST casing/liner
+    const stCasingHws: number[] = [];
+    stSortedCasings.forEach((csg, idx) => {
+      const odIn = parseFractionInches(csg.size) || Math.max(3.5, stOhDiaIn * 0.78);
+      const rawHw = stWinHw * (odIn / parentCsgOdIn);
+      if (isActiveStraightSt) {
+        const maxAllow =
+          idx === 0
+            ? Math.min(openHw - 2.6, stWinHw - 3.6)
+            : Math.max(8, stCasingHws[idx - 1] - 3.8);
+        const hw = Math.max(8, Math.min(maxAllow, rawHw));
+        stCasingHws.push(Number(hw.toFixed(2)));
+      } else {
+        const maxAllow =
+          idx === 0
+            ? Math.min(openHw - 1.2, stWinHw - 3.0)
+            : Math.max(4.6, stCasingHws[idx - 1] - 2.2);
+        const hw = Math.max(4.6, Math.min(maxAllow, rawHw));
+        stCasingHws.push(Number(hw.toFixed(2)));
+      }
+    });
+
+    const getStHwAtMd = (md: number): number => {
+      for (let i = stSortedCasings.length - 1; i >= 0; i--) {
+        const c = stSortedCasings[i];
+        const cTop = c.isLiner ? c.topDepthFt ?? winTopMd : 0;
+        if (md >= cTop - 1 && md <= c.shoeDepthFt + 1) {
+          return stCasingHws[i];
+        }
+      }
+      return openHw;
+    };
+
+    const stTdY = Math.min(bottomY - 6, Math.max(winBotY + 24, depthToY(stTdMd)));
+    const stTdCapHw = getStHwAtMd(stTdMd);
+
+    // Jagged straight vertical rock-wall geometry for ST-1 open hole when in Active-Straight mode
+    const stOhSpan = Math.max(0, stTdY - winTopY);
+    const stOhSteps = Math.max(8, Math.round(stOhSpan / 7.5));
+    const stLeftPts: string[] = [];
+    const stRightPts: string[] = [];
+    const stLeftSegs: string[] = [];
+    const stRightSegs: string[] = [];
+    for (let i = 0; i <= stOhSteps; i++) {
+      const t = i / stOhSteps;
+      const y = winTopY + t * stOhSpan;
+      const env =
+        Math.sin(Math.PI * Math.min(1, t * 7)) *
+        Math.sin(Math.PI * Math.min(1, (1 - t) * 7));
+      const taper = i === 0 || i === stOhSteps ? 0 : Math.max(0.45, env);
+      const dxL = (Math.sin(i * 1.55 + 0.7) * 2.1 + Math.cos(i * 2.85 + 0.4) * 1.1) * taper;
+      const dxR = (Math.sin(i * 1.65 + 2.3) * 2.1 + Math.cos(i * 2.75 + 1.5) * 1.1) * taper;
+      const lx = (CX - openHw + dxL).toFixed(1);
+      const rx = (CX + openHw + dxR).toFixed(1);
+      const yStr = y.toFixed(1);
+      const cmd = i === 0 ? 'M' : 'L';
+      stLeftPts.push(`${lx},${yStr}`);
+      stRightPts.push(`${rx},${yStr}`);
+      stLeftSegs.push(`${cmd} ${lx} ${yStr}`);
+      stRightSegs.push(`${cmd} ${rx} ${yStr}`);
+    }
+    const stOhBorePoly = [...stLeftPts, ...[...stRightPts].reverse()].join(' ');
+    const stOhLeftPath = stLeftSegs.join(' ');
+    const stOhRightPath = stRightSegs.join(' ');
+
+    // Single Smooth Cubic Bézier Abandoned Original-Hole Left Stub (strictly clear of MD ruler at x=82 & active ST-1!)
+    const stubHw = 8.5;
+    const leftParentWallX = CX - stWinHw;
+    const stubStartX = CX - Math.max(openHw * 0.45, stWinHw - stubHw - 1.5);
+    const stubStartY = winTopY + 2;
+    const stubEndX = Math.max(106, Math.min(leftParentWallX - 22, 120));
+    const parentTdY = depthToY(computed.header.tdMdFt);
+    const stubMinEndY = Math.min(bottomY - 28, whipBaseY + 76);
+    const stubMaxEndY = Math.min(bottomY - 28, winTopY + Math.max(145, (bottomY - winTopY) * 0.52));
+    const stubEndY = Math.max(stubMinEndY, Math.min(stubMaxEndY, Math.max(stubMinEndY, parentTdY)));
+    const stubSpanY = Math.max(50, stubEndY - stubStartY);
+    const stubP0 = { x: stubStartX, y: stubStartY };
+    const stubP1 = { x: stubStartX, y: stubStartY + stubSpanY * 0.34 };
+    const stubP2 = { x: stubEndX, y: stubStartY + stubSpanY * 0.48 };
+    const stubP3 = { x: stubEndX, y: stubEndY };
+
+    const sampleLeftStub = (uRaw: number): VertStPt => {
+      const u = Math.max(0, Math.min(1, uRaw));
+      const omt = 1 - u;
+      const sx =
+        omt * omt * omt * stubP0.x +
+        3 * omt * omt * u * stubP1.x +
+        3 * omt * u * u * stubP2.x +
+        u * u * u * stubP3.x;
+      const sy =
+        omt * omt * omt * stubP0.y +
+        3 * omt * omt * u * stubP1.y +
+        3 * omt * u * u * stubP2.y +
+        u * u * u * stubP3.y;
+      let dx =
+        3 * omt * omt * (stubP1.x - stubP0.x) +
+        6 * omt * u * (stubP2.x - stubP1.x) +
+        3 * u * u * (stubP3.x - stubP2.x);
+      let dy =
+        3 * omt * omt * (stubP1.y - stubP0.y) +
+        6 * omt * u * (stubP2.y - stubP1.y) +
+        3 * u * u * (stubP3.y - stubP2.y);
+      const mag = Math.hypot(dx, dy);
+      if (mag < 1e-4) {
+        dx = 0;
+        dy = 1;
+      } else {
+        dx /= mag;
+        dy /= mag;
+      }
+      return {
+        mdFt: winTopMd + u * Math.max(10, computed.header.tdMdFt - winTopMd),
+        sx,
+        sy,
+        tx: dx,
+        ty: dy,
+        nx: dy,
+        ny: -dx,
+        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
+      };
+    };
+
+    const findStubTForY = (targetY: number): number => {
+      let lo = 0;
+      let hi = 1;
+      const clamped = Math.max(stubStartY, Math.min(stubEndY, targetY));
+      for (let iter = 0; iter < 18; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (sampleLeftStub(mid).sy < clamped) lo = mid;
+        else hi = mid;
+      }
+      return (lo + hi) * 0.5;
+    };
+
+    const stubPts: VertStPt[] = Array.from({ length: 49 }, (_, i) => sampleLeftStub(i / 48));
+
+    // Curved right branch (used ONLY in non-abandoned dual-branch mode when !isActiveStraightSt)
+    const stStartX = CX + Math.max(0, stWinHw - openHw);
+    const maxStCenterX = Math.max(exitWallX + openHw + 26, 256);
+    const maxLateralShift = Math.max(34, maxStCenterX - stStartX);
+    const availH = Math.max(70, bottomY - 18 - winTopY);
+
+    const stSamples = sidetrackTrajectory
+      ? sampleTrajectoryRange(sidetrackTrajectory, winTopMd, stTdMd, 96)
+      : [];
+    const tieSample = sidetrackTrajectory
+      ? sampleTrajectoryAtMd(sidetrackTrajectory, winTopMd)
+      : null;
+    const maxAbsDVs =
+      tieSample && stSamples.length >= 2
+        ? Math.max(...stSamples.map((s) => Math.abs(s.vsFt - tieSample.vsFt)))
+        : 0;
+    const maxDTvd =
+      tieSample && stSamples.length >= 2
+        ? Math.max(1, ...stSamples.map((s) => Math.max(0, s.tvdFt - tieSample.tvdFt)))
+        : Math.max(1, stTdMd - winTopMd);
+
+    const rawYScale = Math.max(
+      0.02,
+      (Math.max(whipBaseY + 42, depthToY(stTdMd)) - winTopY) / Math.max(1, stTdMd - winTopMd)
+    );
+    const tvdScale = Math.min(rawYScale, availH / maxDTvd);
+    const hasRealCurve = maxAbsDVs >= 5 && stSamples.length >= 2 && tieSample !== null;
+
+    const mapStMdToXY = (md: number): { sx: number; sy: number } => {
+      if (isActiveStraightSt) {
+        return { sx: CX, sy: Math.min(bottomY - 6, Math.max(TOP_Y, depthToY(md))) };
+      }
+      const clampedMd = Math.max(winTopMd, Math.min(stTdMd, md));
+      const t = (clampedMd - winTopMd) / Math.max(1, stTdMd - winTopMd);
+      const kickU = Math.min(1, t / 0.24);
+      const smoothKick = kickU * kickU * (3 - 2 * kickU);
+      if (hasRealCurve && sidetrackTrajectory && tieSample) {
+        const s = sampleTrajectoryAtMd(sidetrackTrajectory, clampedMd);
+        const dVs = Math.abs(s.vsFt - tieSample.vsFt);
+        const dTvd = Math.max(0, s.tvdFt - tieSample.tvdFt);
+        const vsFrac = Math.min(1, dVs / Math.max(1, maxAbsDVs));
+        const lateralFrac = Math.min(1, Math.max(smoothKick * 0.42, vsFrac));
+        const easedX = smoothKick * lateralFrac * maxLateralShift;
+        return {
+          sx: Math.min(maxStCenterX, stStartX + easedX),
+          sy: Math.min(bottomY - 14, winTopY + dTvd * tvdScale),
+        };
+      }
+      const ease = Math.sin(t * Math.PI * 0.5);
+      const easedX = smoothKick * Math.max(ease, smoothKick * 0.45) * maxLateralShift;
+      return {
+        sx: Math.min(maxStCenterX, stStartX + easedX),
+        sy: Math.min(
+          bottomY - 14,
+          winTopY + Math.min(availH * 0.88, (stTdMd - winTopMd) * rawYScale) * t
+        ),
+      };
+    };
+
+    const decoratePts = (raw: { mdFt: number; sx: number; sy: number }[]): VertStPt[] =>
+      raw.map((c, idx) => {
+        const prev = raw[Math.max(0, idx - 1)];
+        const next = raw[Math.min(raw.length - 1, idx + 1)];
+        let dx = next.sx - prev.sx;
+        let dy = next.sy - prev.sy;
+        const mag = Math.hypot(dx, dy);
+        if (mag < 1e-4) {
+          dx = 0;
+          dy = 1;
+        } else {
+          dx /= mag;
+          dy /= mag;
+        }
+        return {
+          mdFt: c.mdFt,
+          sx: c.sx,
+          sy: c.sy,
+          tx: dx,
+          ty: dy,
+          nx: dy,
+          ny: -dx,
+          angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
+        };
+      });
+
+    const buildStPts = (mdStart: number, mdEnd: number, steps = 80): VertStPt[] => {
+      const m0 = Math.max(winTopMd, mdStart);
+      const m1 = Math.max(m0 + 1, Math.min(stTdMd, mdEnd));
+      const raw: { mdFt: number; sx: number; sy: number }[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const md = m0 + ((m1 - m0) * i) / steps;
+        const xy = mapStMdToXY(md);
+        raw.push({ mdFt: md, sx: xy.sx, sy: xy.sy });
+      }
+      return decoratePts(raw);
+    };
+
+    const buildContinuousStPts = (mdStart: number, mdEnd: number, steps = 88): VertStPt[] => {
+      if (isActiveStraightSt || mdStart >= winTopMd - 0.5) {
+        return buildStPts(mdStart, mdEnd, steps);
+      }
+      const raw: { mdFt: number; sx: number; sy: number }[] = [];
+      const topY = Math.max(TOP_Y, depthToY(mdStart));
+      const transitionTopY = Math.max(topY, winTopY - 12);
+      const vertSteps = Math.max(4, Math.min(24, Math.round((transitionTopY - topY) / 16)));
+      for (let i = 0; i <= vertSteps; i++) {
+        const frac = i / vertSteps;
+        const md = mdStart + (winTopMd - mdStart) * frac * 0.96;
+        raw.push({ mdFt: md, sx: CX, sy: topY + (transitionTopY - topY) * frac });
+      }
+      const throatSpanMd = Math.max(20, (stTdMd - winTopMd) * 0.06);
+      const throatEndMd = Math.min(mdEnd, winTopMd + throatSpanMd);
+      const throatEndXY = mapStMdToXY(throatEndMd);
+      const transSteps = 12;
+      for (let i = 1; i <= transSteps; i++) {
+        const u = i / transSteps;
+        const s = u * u * (3 - 2 * u);
+        const sx = CX + (throatEndXY.sx - CX) * s;
+        const sy = transitionTopY + (throatEndXY.sy - transitionTopY) * u;
+        const md = winTopMd + (throatEndMd - winTopMd) * u;
+        raw.push({ mdFt: md, sx, sy });
+      }
+      if (mdEnd > throatEndMd + 0.5) {
+        const branchSteps = Math.max(24, steps - vertSteps - transSteps);
+        for (let i = 1; i <= branchSteps; i++) {
+          const md = throatEndMd + ((mdEnd - throatEndMd) * i) / branchSteps;
+          const xy = mapStMdToXY(md);
+          raw.push({ mdFt: md, sx: xy.sx, sy: xy.sy });
+        }
+      }
+      return decoratePts(raw);
+    };
+
+    const sampleStPtAtMd = (md: number): VertStPt => {
+      if (isActiveStraightSt || md < winTopMd) {
+        return {
+          mdFt: md,
+          sx: CX,
+          sy: Math.min(bottomY - 6, Math.max(TOP_Y, depthToY(md))),
+          tx: 0,
+          ty: 1,
+          nx: 1,
+          ny: 0,
+          angleDeg: 0,
+        };
+      }
+      const d = Math.max(4, (stTdMd - winTopMd) * 0.008);
+      const p0 = mapStMdToXY(Math.max(winTopMd, md - d));
+      const p = mapStMdToXY(md);
+      const p1 = mapStMdToXY(Math.min(stTdMd, md + d));
+      let dx = p1.sx - p0.sx;
+      let dy = p1.sy - p0.sy;
+      const mag = Math.hypot(dx, dy);
+      if (mag < 1e-4) {
+        dx = 0;
+        dy = 1;
+      } else {
+        dx /= mag;
+        dy /= mag;
+      }
+      return {
+        mdFt: md,
+        sx: p.sx,
+        sy: p.sy,
+        tx: dx,
+        ty: dy,
+        nx: dy,
+        ny: -dx,
+        angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
+      };
+    };
+
+    const offsetPath = (pts: VertStPt[], off: number): string =>
+      pts
+        .map(
+          (p, idx) =>
+            `${idx === 0 ? 'M' : 'L'} ${(p.sx + p.nx * off).toFixed(1)} ${(p.sy + p.ny * off).toFixed(1)}`
+        )
+        .join(' ');
+
+    const ribbonPoly = (pts: VertStPt[], offA: number, offB: number): string => {
+      const a = pts.map((p) => `${(p.sx + p.nx * offA).toFixed(1)},${(p.sy + p.ny * offA).toFixed(1)}`);
+      const b = [...pts]
+        .reverse()
+        .map((p) => `${(p.sx + p.nx * offB).toFixed(1)},${(p.sy + p.ny * offB).toFixed(1)}`);
+      return [...a, ...b].join(' ');
+    };
+
+    const stOpenPts = buildStPts(winTopMd, stTdMd, 90);
+    const stTdPt = stOpenPts[stOpenPts.length - 1];
+
+    return {
+      stLabel,
+      winTopMd,
+      winBotMd,
+      whipMd,
+      stTdMd,
+      winTopY,
+      winBotY,
+      whipBaseY,
+      whipBaseMdFt,
+      parentBottomY,
+      stWinHw,
+      exitWallX,
+      parentCsgOdIn,
+      parentCsgAtWinSize,
+      stOhDiaIn,
+      openHw,
+      stTdY,
+      stTdCapHw,
+      stOhBorePoly,
+      stOhLeftPath,
+      stOhRightPath,
+      stubHw,
+      stubEndX,
+      stubEndY,
+      stubPts,
+      sampleLeftStub,
+      findStubTForY,
+      stSortedCasings,
+      stCasingHws,
+      getStHwAtMd,
+      buildStPts,
+      buildContinuousStPts,
+      sampleStPtAtMd,
+      offsetPath,
+      ribbonPoly,
+      stOpenPts,
+      stTdPt,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSidetrack, isActiveStraightSt, CX, sidetrackTrajectory, sortedCasings, casingHalfWidths, computed.openHoles, computed.header.tdMdFt, maxDepthFt, prodHw, plotH, bottomY]);
+
+  // Resolves the exact enclosing active borehole half-width at any MD on the vertical centerline.
+  // In Active-Straight ST mode, seamlessly transitions into ST-1 casing/liner/open-hole widths below T.O.W
+  // (and respects ST liner laps / full tie-backs above T.O.W)!
+  const getBoreHwAtDepth = (depthFt: number): number => {
+    if (isActiveStraightSt && stGeom) {
+      if (depthFt >= stGeom.winTopMd - 0.5) {
+        return stGeom.getStHwAtMd(depthFt);
+      }
+      let bestHw = getParentBoreHwAtDepth(depthFt);
+      stGeom.stSortedCasings.forEach((c, idx) => {
+        const cTop = c.isLiner ? c.topDepthFt ?? stGeom.winTopMd : 0;
+        if (depthFt >= cTop - 0.5 && depthFt <= c.shoeDepthFt + 0.5) {
+          bestHw = Math.min(bestHw, stGeom.stCasingHws[idx]);
+        }
+      });
+      return bestHw;
+    }
+    return getParentBoreHwAtDepth(depthFt);
+  };
+
+  // Curved right-branch completion routing is ONLY used in dual-branch mode (!isActiveStraightSt).
+  // In Active-Straight ST mode, completion naturally runs 100% straight down CX = 188 into ST-1!
+  const routeCompletionToSt = Boolean(
+    !isActiveStraightSt && stGeom && isCompletionOnSidetrack(activeSidetrack)
+  );
+
+  // Visual vertical bounds of each perforation interval (parent hole only — used to prevent bridge plugs from crowding perfs)
+  const perfVisualRanges = computed.perforations
+    .filter((perf) => !isItemOnSidetrack(perf.branch, activeSidetrack))
+    .map((perf) => {
+      const y1 = depthToY(perf.fromFt);
+      const y2 = depthToY(perf.toFt);
+      const rawH = Math.max(0, y2 - y1);
+      const trueH = Math.max(10, rawH);
+      const topY = rawH < 10 ? (y1 + y2) / 2 - trueH / 2 : y1;
+      return { fromFt: perf.fromFt, toFt: perf.toFt, topY, botY: topY + trueH };
+    });
 
   // Compact, well-proportioned barrier layout with automatic visual clearance from nearby perforations
-  const getBarrierVisualLayout = (bar: { kind: string; topDepthFt: number; cementCapFt?: number }) => {
+  // AND strict physical ordering guaranteeing any parent barrier at/below window sits strictly BELOW whipstock base.
+  const getBarrierVisualLayout = (bar: {
+    kind: string;
+    topDepthFt: number;
+    cementCapFt?: number;
+    branch?: 'parent' | 'sidetrack';
+  }) => {
     const rawY = depthToY(bar.topDepthFt);
+    const isParentBelowWindow = Boolean(
+      stGeom &&
+        !isItemOnSidetrack(bar.branch, activeSidetrack) &&
+        bar.topDepthFt >= stGeom.winTopMd - 1
+    );
     if (bar.kind === 'cement_plug') {
-      return { visY: rawY, bpHalfH: 6, capH: 0 };
+      const minY = isParentBelowWindow && stGeom ? stGeom.whipBaseY + 6 : rawY;
+      return { visY: Math.max(rawY, minY), bpHalfH: 6, capH: 0 };
     }
     const bpHalfH = bar.kind === 'bridge_plug' ? 4.5 : bar.kind === 'cement_retainer' ? 4.5 : 4;
     const capFt = bar.kind === 'bridge_plug' && bar.cementCapFt && bar.cementCapFt > 0 ? bar.cementCapFt : 0;
@@ -680,8 +1230,12 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       }
     });
 
-    const minAllowedY =
-      maxPrevPerfBotY !== null ? maxPrevPerfBotY + CLEAR_GAP + bpHalfH + capH : TOP_Y + 14;
+    const whipClearMinY =
+      isParentBelowWindow && stGeom ? stGeom.whipBaseY + bpHalfH + capH + 6 : TOP_Y + 14;
+    const minAllowedY = Math.max(
+      whipClearMinY,
+      maxPrevPerfBotY !== null ? maxPrevPerfBotY + CLEAR_GAP + bpHalfH + capH : TOP_Y + 14
+    );
     const maxAllowedY =
       minNextPerfTopY !== null ? minNextPerfTopY - CLEAR_GAP - bpHalfH : bottomY - 10;
 
@@ -690,7 +1244,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       if (visY > maxAllowedY) visY = maxAllowedY;
       if (visY < minAllowedY) visY = minAllowedY;
     } else {
-      visY = (minAllowedY + maxAllowedY) / 2;
+      visY = Math.max(whipClearMinY, (minAllowedY + maxAllowedY) / 2);
     }
     return { visY, bpHalfH, capH };
   };
@@ -751,7 +1305,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           sortedCasings,
           casingHalfWidths,
           oh.topDepthFt,
-          oh.bottomDepthFt
+          oh.bottomDepthFt,
+          prodHw
         );
         const steps = Math.max(8, Math.round(span / 7.5));
         const leftPts: string[] = [];
@@ -796,7 +1351,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         };
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [computed.openHoles, sortedCasings, casingHalfWidths, maxDepthFt, bottomY]);
+  }, [computed.openHoles, sortedCasings, casingHalfWidths, maxDepthFt, bottomY, CX]);
 
   // Non-overlapping, OD-proportional, depth-aware layout for all tubing runs, pup joints, tools & pumps
   const stringLayout = useMemo(
@@ -836,11 +1391,43 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     const items: RawCallout[] = [];
 
     // Casings & Liners (Liners get BOTH TOL Hanger callout AND Liner Shoe callout!)
+    // In Active-Straight ST mode, only shared upper parent casings (above T.O.W) appear on the right callouts;
+    // abandoned below-window casing shoes are represented on the muted Left Stub.
     sortedCasings.forEach((csg, idx) => {
       const hw = casingHalfWidths[Math.min(idx, casingHalfWidths.length - 1)];
       const prevHw = idx > 0 ? casingHalfWidths[idx - 1] : hw + 10;
       const runInfo = getCasingRunInfo(csg);
       const shoeY = Math.max(TOP_Y + 18, depthToY(csg.shoeDepthFt));
+
+      if (isActiveStraightSt && stGeom) {
+        if (runInfo.isLiner && runInfo.topDepthFt >= stGeom.winTopMd - 0.5) return;
+        if (runInfo.isLiner && runInfo.topDepthFt < stGeom.winTopMd - 0.5) {
+          const tolY = Math.min(shoeY - 14, Math.max(TOP_Y + 8, depthToY(runInfo.topDepthFt)));
+          items.push({
+            id: `c-tol-${csg.id}`,
+            hoverKey: csg.id,
+            category: 'casing',
+            rawY: tolY,
+            xFrom: CX + prevHw + 2,
+            title: `${csg.size} Liner Hanger (TOL) @ ${runInfo.topDepthFt.toLocaleString()}' MD`,
+            sub: `${csg.weightPpf} ppf · ${csg.grade}`,
+            colorHex: csg.colorHex,
+          });
+        }
+        if (csg.shoeDepthFt <= stGeom.winTopMd + 0.5) {
+          items.push({
+            id: `c-${csg.id}`,
+            hoverKey: csg.id,
+            category: 'casing',
+            rawY: shoeY,
+            xFrom: CX + hw + 8,
+            title: `${csg.size} ${runInfo.isLiner ? 'Liner ' : ''}Shoe @ ${csg.shoeDepthFt.toLocaleString()}' MD`,
+            sub: `${csg.weightPpf} ppf · ${csg.grade} · ${runInfo.displayTop}`,
+            colorHex: csg.colorHex,
+          });
+        }
+        return;
+      }
 
       if (runInfo.isLiner) {
         const tolY = Math.min(shoeY - 14, Math.max(TOP_Y + 8, depthToY(runInfo.topDepthFt)));
@@ -900,8 +1487,17 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         const sizeKey = `${layout ? layout.odIn.toFixed(2) : row.maxOd}|${row.description.trim().toLowerCase()}`;
         if (lastLabeledTubingKey === null || sizeKey !== lastLabeledTubingKey) {
           lastLabeledTubingKey = sizeKey;
-          const midY = layout ? layout.visMidY : depthToY((row.topDepthFt + row.bottomDepthFt) / 2);
-          const xAnchor = CX + (layout ? layout.pipeHw : 7.5) + 3;
+          const midMd = (row.topDepthFt + row.bottomDepthFt) / 2;
+          const onSt = routeCompletionToSt && stGeom && midMd >= stGeom.winTopMd;
+          const stAnchor = onSt && stGeom ? stGeom.sampleStPtAtMd(midMd) : null;
+          const midY = stAnchor
+            ? stAnchor.sy
+            : layout
+            ? layout.visMidY
+            : depthToY(midMd);
+          const xAnchor = stAnchor
+            ? stAnchor.sx + Math.min(stGeom!.getStHwAtMd(midMd) - 1, (layout ? layout.pipeHw : 6) + 2)
+            : CX + (layout ? layout.pipeHw : 7.5) + 3;
           items.push({
             id: `c-${row.id}`,
             hoverKey: row.id,
@@ -918,21 +1514,25 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           row.kind === 'ssd'
             ? ` [${row.valveState === 'open' ? 'OPEN' : 'SHUT'}]`
             : '';
-        const midY = layout ? layout.visMidY : depthToY(row.topDepthFt);
-        const itemBoreHw =
-          layout?.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
+        const midMd = (row.topDepthFt + row.bottomDepthFt) / 2;
+        const onSt = routeCompletionToSt && stGeom && midMd >= stGeom.winTopMd;
+        const stAnchor = onSt && stGeom ? stGeom.sampleStPtAtMd(midMd) : null;
+        const midY = stAnchor ? stAnchor.sy : layout ? layout.visMidY : depthToY(row.topDepthFt);
+        const itemBoreHw = onSt && stGeom
+          ? stGeom.getStHwAtMd(midMd)
+          : layout?.boreHw ?? getBoreHwAtDepth(midMd);
         const toolAnchorHw =
           row.kind === 'packer' || row.kind === 'tac'
             ? itemBoreHw
             : layout
-            ? Math.max(layout.toolHw, layout.pipeHw) + 2
-            : 14;
+            ? Math.min(itemBoreHw, Math.max(layout.toolHw, layout.pipeHw) + 2)
+            : Math.min(itemBoreHw, 14);
         items.push({
           id: `c-${row.id}`,
           hoverKey: row.id,
           category: 'tubing',
           rawY: midY,
-          xFrom: CX + toolAnchorHw,
+          xFrom: (stAnchor ? stAnchor.sx : CX) + toolAnchorHw,
           title: `${row.description}${stateTag}`,
           sub: `@ ${Math.round(row.topDepthFt).toLocaleString()}' MD`,
           colorHex: row.colorHex,
@@ -959,6 +1559,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           : psnL.visTopY - 0.5;
         const rodMidY = TOP_Y + Math.max(24, (psnL.visTopY - TOP_Y) * 0.42);
         const srpHw = Math.max(4.4, Math.min(psnL.pipeHw - 0.5, psnL.toolHw * 0.52));
+        const psnOnSt =
+          routeCompletionToSt && stGeom && psnSrp.targetPsn.topDepthFt >= stGeom.winTopMd;
+        const stPsnPt =
+          psnOnSt && stGeom ? stGeom.sampleStPtAtMd(psnSrp.targetPsn.topDepthFt) : null;
         items.push({
           id: 'c-pump-specs-rods',
           hoverKey: 'pump-specs-rods',
@@ -975,8 +1579,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           id: 'c-pump-specs-srp',
           hoverKey: 'pump-specs-srp',
           category: 'tubing',
-          rawY: (pumpTopY + pumpBotY) / 2,
-          xFrom: CX + srpHw + 2,
+          rawY: stPsnPt ? stPsnPt.sy : (pumpTopY + pumpBotY) / 2,
+          xFrom: (stPsnPt ? stPsnPt.sx : CX) + srpHw + 2,
           title: 'SRP Insert Pump',
           sub: `Seated @ PSN #${psnSrp.targetPsn.itemNo} (${Math.round(psnSrp.targetPsn.topDepthFt).toLocaleString()}' MD)`,
           colorHex: '7C3AED',
@@ -986,25 +1590,31 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
     // End of Tubing (EOT) callout matching executive concise layout
     if (computed.eotFt > computed.header.rkbFt && lastPlacedBotY !== null) {
-      const eotBoreHw = getBoreHwAtDepth(computed.eotFt);
+      const eotOnSt = routeCompletionToSt && stGeom && computed.eotFt >= stGeom.winTopMd;
+      const stEotPt = eotOnSt && stGeom ? stGeom.sampleStPtAtMd(computed.eotFt) : null;
+      const eotBoreHw = eotOnSt && stGeom ? stGeom.getStHwAtMd(computed.eotFt) : getBoreHwAtDepth(computed.eotFt);
       items.push({
         id: 'c-eot',
         hoverKey: 'eot',
         category: 'tubing',
-        rawY: lastPlacedBotY,
-        xFrom: CX + Math.min(eotBoreHw - 1.5, lastPlacedHw + 2),
+        rawY: stEotPt ? stEotPt.sy : lastPlacedBotY,
+        xFrom: (stEotPt ? stEotPt.sx : CX) + Math.min(eotBoreHw - 1.5, lastPlacedHw + 2),
         title: `EOT @ ${computed.eotFt.toLocaleString(undefined, { maximumFractionDigits: 2 })}' MD`,
-        sub: '',
+        sub: eotOnSt && stGeom ? `${stGeom.stLabel} Completion` : '',
         colorHex: '1D4ED8',
       });
     }
 
-    // Perforations (parent hole only — ST-1 perforations carry their own inline labels along the sidetrack leg)
+    // Perforations (parent hole only; in Active-Straight ST mode omit abandoned parent perfs at/below T.O.W)
     const parentPerfs = computed.perforations.filter(
-      (p) => !isItemOnSidetrack(p.branch, activeSidetrack)
+      (p) =>
+        !isItemOnSidetrack(p.branch, activeSidetrack) &&
+        !(isActiveStraightSt && stGeom && p.fromFt >= stGeom.winTopMd - 0.5)
     );
     const parentBarriers = computed.barriers.filter(
-      (b) => !isItemOnSidetrack(b.branch, activeSidetrack)
+      (b) =>
+        !isItemOnSidetrack(b.branch, activeSidetrack) &&
+        !(isActiveStraightSt && stGeom && b.topDepthFt >= stGeom.winTopMd - 1)
     );
     const perfDisp = buildPerfDisplayGroups(parentPerfs, parentBarriers);
     perfDisp.zoneGroups.forEach((zGroup, gIdx) => {
@@ -1089,26 +1699,144 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       });
     });
 
-    // TD
-    const deepestOhHw =
-      openHoleGeoms.length > 0
-        ? openHoleGeoms[openHoleGeoms.length - 1].ohHw
-        : prodHw;
-    const displayTdTvdFt = Math.round(
-      computed.header.tdTvdFt > 0 ? computed.header.tdTvdFt : trajectory.tdTvdFt
-    );
-    items.push({
-      id: 'c-td',
-      hoverKey: 'td',
-      category: 'casing',
-      rawY: depthToY(computed.header.tdMdFt),
-      xFrom: CX + Math.max(prodHw, deepestOhHw) + 6,
-      title: `TD @ ${computed.header.tdMdFt.toLocaleString()}' MD`,
-      sub: computed.header.targetFormation?.trim()
-        ? `${displayTdTvdFt.toLocaleString()}' TVD · ${computed.header.targetFormation.trim()}`
-        : `${displayTdTvdFt.toLocaleString()}' TVD`,
-      colorHex: '0F172A',
-    });
+    // Sidetrack (ST) Callouts — unified inside deterministic anti-collision solver so T.O.W, Whipstock,
+    // ST Casings/Liners (with TOL), ST Perfs, ST Barriers & ST TD NEVER collide!
+    if (activeSidetrack && stGeom) {
+      const csgTag = stGeom.parentCsgAtWinSize ? `${stGeom.parentCsgAtWinSize} · ` : '';
+      const kickSub =
+        activeSidetrack.method === 'open_hole_sidetrack'
+          ? `${csgTag}Open-Hole Kick-Off Cement Plug`
+          : activeSidetrack.method === 'section_mill'
+          ? `${csgTag}Section Mill ${Math.round(stGeom.winTopMd).toLocaleString()}'–${Math.round(stGeom.winBotMd).toLocaleString()}' + KOP Plug`
+          : `${csgTag}Whipstock @ ${Math.round(stGeom.whipMd).toLocaleString()}' MD`;
+      items.push({
+        id: 'c-st-window',
+        hoverKey: 'st-window',
+        category: 'casing',
+        rawY: stGeom.winTopY,
+        xFrom: CX + stGeom.stWinHw + 4,
+        title: `T.O.W @ ${Math.round(stGeom.winTopMd).toLocaleString()}' MD (${stGeom.stLabel})`,
+        sub: kickSub,
+        colorHex: '0F766E',
+      });
+
+      stGeom.stSortedCasings.forEach((csg, idx) => {
+        const hw = stGeom.stCasingHws[idx];
+        const cTopMd = csg.isLiner ? csg.topDepthFt ?? stGeom.winTopMd : 0;
+        if (csg.isLiner && cTopMd < stGeom.winTopMd) {
+          const lapParentHw = getParentBoreHwAtDepth(cTopMd);
+          items.push({
+            id: `c-st-tol-${csg.id}`,
+            hoverKey: csg.id,
+            category: 'casing',
+            rawY: Math.max(TOP_Y + 6, depthToY(cTopMd)),
+            xFrom: CX + (isActiveStraightSt ? lapParentHw + 2 : hw + 3),
+            title: `[${stGeom.stLabel}] ${csg.size} Liner TOL @ ${Math.round(cTopMd).toLocaleString()}'`,
+            sub: `${Math.round(stGeom.winTopMd - cTopMd).toLocaleString()}' lap · Liner Hanger`,
+            colorHex: csg.colorHex,
+          });
+        }
+        const shoePt = stGeom.sampleStPtAtMd(csg.shoeDepthFt);
+        items.push({
+          id: `c-st-csg-${csg.id}`,
+          hoverKey: csg.id,
+          category: 'casing',
+          rawY: isActiveStraightSt ? Math.max(TOP_Y + 18, depthToY(csg.shoeDepthFt)) : shoePt.sy,
+          xFrom: (isActiveStraightSt ? CX : shoePt.sx) + hw + (isActiveStraightSt ? 8 : 4),
+          title: `[${stGeom.stLabel}] ${csg.size} ${csg.isLiner ? 'Liner ' : ''}Shoe @ ${Math.round(csg.shoeDepthFt).toLocaleString()}'`,
+          sub: `${csg.weightPpf}# ${csg.grade}${csg.driftIdIn ? ` · Drift ${csg.driftIdIn}"` : ''}`,
+          colorHex: csg.colorHex,
+        });
+      });
+
+      // ST Perforations anchored cleanly to active ST-1 centerline (or curved ST branch)
+      const stPerfsForCallout = computed.perforations.filter((p) =>
+        isItemOnSidetrack(p.branch, activeSidetrack)
+      );
+      stPerfsForCallout.forEach((perf) => {
+        const midMd = (perf.fromFt + perf.toFt) / 2;
+        const pt = stGeom.sampleStPtAtMd(midMd);
+        const pfHw = stGeom.getStHwAtMd(midMd);
+        const jetLen = isActiveStraightSt
+          ? Math.max(15, Math.min(26, pfHw * 0.78))
+          : Math.max(9, Math.min(13, pfHw * 0.95));
+        const pal = getPerfStatusPalette(perf.status);
+        items.push({
+          id: `c-${perf.id}`,
+          hoverKey: perf.id,
+          category: 'perf',
+          rawY: isActiveStraightSt ? depthToY(midMd) : pt.sy,
+          xFrom: (isActiveStraightSt ? CX : pt.sx) + pfHw + jetLen + 2,
+          title: `[${stGeom.stLabel}] Zone ${perf.code}: ${perf.zone}`,
+          sub: `${perf.fromFt.toLocaleString()}'–${perf.toFt.toLocaleString()}' · ${perf.intervalFt}' (${pal.badgeText})`,
+          colorHex: pal.primaryHex,
+        });
+      });
+
+      // ST Barriers anchored cleanly to active ST-1 centerline (or curved ST branch)
+      const stBarsForCallout = computed.barriers.filter((b) =>
+        isItemOnSidetrack(b.branch, activeSidetrack)
+      );
+      stBarsForCallout.forEach((bar) => {
+        const midMd =
+          bar.kind === 'cement_plug' && bar.bottomDepthFt > bar.topDepthFt
+            ? (bar.topDepthFt + bar.bottomDepthFt) / 2
+            : bar.topDepthFt;
+        const pt = stGeom.sampleStPtAtMd(midMd);
+        const bHw = stGeom.getStHwAtMd(midMd);
+        items.push({
+          id: `c-${bar.id}`,
+          hoverKey: bar.id,
+          category: 'barrier',
+          rawY: isActiveStraightSt ? depthToY(midMd) : pt.sy,
+          xFrom: (isActiveStraightSt ? CX : pt.sx) + bHw + 2,
+          title: `[${stGeom.stLabel}] ${bar.label}`,
+          sub:
+            bar.kind === 'cement_plug' && bar.bottomDepthFt > bar.topDepthFt
+              ? `${bar.topDepthFt.toLocaleString()}'–${bar.bottomDepthFt.toLocaleString()}' MD`
+              : `@ ${bar.topDepthFt.toLocaleString()}' MD${bar.cementCapFt ? ` + ${bar.cementCapFt}' cmt` : ''}`,
+          colorHex: bar.colorHex,
+        });
+      });
+
+      if (isActiveStraightSt || stGeom.stTdPt) {
+        items.push({
+          id: 'c-st-td',
+          hoverKey: 'st-td',
+          category: 'casing',
+          rawY: isActiveStraightSt ? stGeom.stTdY : stGeom.stTdPt!.sy,
+          xFrom: isActiveStraightSt
+            ? CX + stGeom.stTdCapHw + 6
+            : stGeom.stTdPt!.sx + stGeom.openHw + 4,
+          title: `${stGeom.stLabel} TD @ ${Math.round(stGeom.stTdMd).toLocaleString()}' MD`,
+          sub: `${activeSidetrack.openHoleSizeIn || `${stGeom.stOhDiaIn.toFixed(2)}"`} OH`,
+          colorHex: '0F766E',
+        });
+      }
+    }
+
+    // TD (Parent Hole — omitted from right-side callouts in Active-Straight ST mode since it lives on the Left Stub!)
+    if (!isActiveStraightSt) {
+      const deepestOhHw =
+        openHoleGeoms.length > 0
+          ? openHoleGeoms[openHoleGeoms.length - 1].ohHw
+          : prodHw;
+      const displayTdTvdFt = Math.round(
+        computed.header.tdTvdFt > 0 ? computed.header.tdTvdFt : trajectory.tdTvdFt
+      );
+      items.push({
+        id: 'c-td',
+        hoverKey: 'td',
+        category: 'casing',
+        rawY: depthToY(computed.header.tdMdFt),
+        xFrom: CX + Math.max(prodHw, deepestOhHw) + 6,
+        title: `TD @ ${computed.header.tdMdFt.toLocaleString()}' MD`,
+        sub: computed.header.targetFormation?.trim()
+          ? `${displayTdTvdFt.toLocaleString()}' TVD · ${computed.header.targetFormation.trim()}`
+          : `${displayTdTvdFt.toLocaleString()}' TVD`,
+        colorHex: '0F172A',
+      });
+    }
 
     const minGap = Math.min(48, Math.max(31, plotH / Math.max(10, items.length + 1)));
     const resolvedY = resolveCalloutYPositions(
@@ -1170,7 +1898,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [computed, activeSidetrack, sortedCasings, casingHalfWidths, stringLayout, maxDepthFt, prodHw, plotH, bottomY, trajectory.tdTvdFt]);
+  }, [computed, activeSidetrack, isActiveStraightSt, CX, stGeom, routeCompletionToSt, sortedCasings, casingHalfWidths, stringLayout, maxDepthFt, prodHw, plotH, bottomY, trajectory.tdTvdFt]);
 
   const depthTicks = useMemo(() => {
     const step = maxDepthFt <= 4500 ? 500 : 1000;
@@ -1552,16 +2280,28 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     showToast(`${label} ready`, 2800);
   };
 
-  const handleDownloadEditableHtml = () => {
+  const handleDownloadEditableHtml = async () => {
     setBusyExport('html');
     try {
-      const url = exportStandaloneEditableHtml(model, logoDataUrl);
-      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
-      notifyExport('Editable HTML', `Well_${safeWell}_Editable_Platform.html`, url);
+      const url = await exportStandaloneEditableHtml(model);
+      const rawWell = (computed.header.well || 'NEW-1').trim() || 'NEW-1';
+      const safeWell = rawWell.replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
+      notifyExport(
+        'Offline Editable HTML',
+        `Well_${safeWell}_WBS_Design_Offline.html`,
+        url
+      );
     } catch (err) {
-      console.error('Editable HTML export failed:', err);
+      if (!(err instanceof StandaloneExportUnavailableError)) {
+        console.error('Editable HTML export failed:', err);
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Offline Editable HTML export failed';
+      showToast(message, 5200);
     } finally {
-      window.setTimeout(() => setBusyExport(null), 600);
+      window.setTimeout(() => setBusyExport(null), 500);
     }
   };
 
@@ -1795,12 +2535,18 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                         <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       )}
                       <span className="truncate">
-                        {cloudUser
+                        {isStandaloneFile
+                          ? 'Offline Standalone Mode'
+                          : cloudUser
                           ? `Cloud Wells (${cloudWells.length})`
                           : 'Cloud Sync'}
                       </span>
                     </span>
-                    {cloudUser ? (
+                    {isStandaloneFile ? (
+                      <span className="text-[10px] font-mono font-semibold text-teal-700 dark:text-teal-400 shrink-0">
+                        Local File
+                      </span>
+                    ) : cloudUser ? (
                       <button
                         type="button"
                         onClick={() => void handleGoogleSignOut()}
@@ -1821,7 +2567,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       </button>
                     )}
                   </div>
-                  {!cloudUser ? (
+                  {isStandaloneFile ? (
+                    <div className="px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      Running in Offline Standalone Mode. Save wells locally or re-export Offline Editable HTML to share updates.
+                    </div>
+                  ) : !cloudUser ? (
                     <div className="px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
                       Sign in with Google to sync saved wells &amp; custom API standards across devices.
                     </div>
@@ -1988,7 +2738,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         {/* Right: Status Toast / Last Export Link + Single Crisp Export Dropdown */}
         <div className="flex items-center gap-2.5">
           {saveToast && (
-            <span className="text-xs font-medium text-teal-700 dark:text-teal-400 truncate max-w-[260px]">
+            <span
+              title={saveToast}
+              className="text-xs font-medium text-teal-700 dark:text-teal-400 truncate max-w-[380px]"
+            >
               {saveToast}
             </span>
           )}
@@ -2099,7 +2852,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   type="button"
                   onClick={() => {
                     setShowExportMenu(false);
-                    handleDownloadEditableHtml();
+                    void handleDownloadEditableHtml();
                   }}
                   className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
                 >
@@ -2708,7 +3461,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               return (
                 <g key={d}>
                   <line x1="75" y1={y} x2="82" y2={y} stroke="#334155" strokeWidth="1.3" />
-                  <line x1="82" y1={y} x2="246" y2={y} stroke="#CBD5E1" strokeWidth="0.9" strokeDasharray="2 3" />
+                  <line x1="82" y1={y} x2={isActiveStraightSt ? 268 : 246} y2={y} stroke="#CBD5E1" strokeWidth="0.9" strokeDasharray="2 3" />
                   <text x="72" y={y + 4} textAnchor="end" className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
                     {d.toLocaleString()}&apos;
                   </text>
@@ -2719,19 +3472,40 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             {/* Open-hole Formation Flanks (Multi-section, diameter-true; drawn behind casings so enclosing holes wrap cleanly!) */}
             {openHoleGeoms.map((ohg) => {
               if (ohg.span <= 4) return null;
+              if (isActiveStraightSt && stGeom && ohg.oh.topDepthFt >= stGeom.winTopMd - 0.5) return null;
+              const effBotY =
+                isActiveStraightSt && stGeom && ohg.oh.bottomDepthFt > stGeom.winTopMd
+                  ? Math.min(ohg.botY, stGeom.winTopY)
+                  : ohg.botY;
+              const effSpan = effBotY - ohg.topY;
+              if (effSpan <= 4) return null;
               return (
                 <g key={`oh-bg-${ohg.oh.id}`}>
                   <rect
-                    x="88"
+                    x={isActiveStraightSt ? 110 : 88}
                     y={ohg.topY}
                     width="158"
-                    height={ohg.span}
+                    height={effSpan}
                     fill="url(#cad-dolomite)"
                   />
                   <polygon points={ohg.borePoly} fill="#FFFFFF" />
                 </g>
               );
             })}
+
+            {/* Active-Straight ST-1 Open-Hole Formation Flank (behind ST-1 casings below T.O.W) */}
+            {isActiveStraightSt && stGeom && stGeom.stTdY > stGeom.winTopY + 4 && (
+              <g key="st-oh-bg">
+                <rect
+                  x={Math.max(138, CX - stGeom.openHw - 24)}
+                  y={stGeom.winTopY}
+                  width={Math.min(126, (stGeom.openHw + 24) * 2)}
+                  height={stGeom.stTdY - stGeom.winTopY}
+                  fill="url(#cad-dolomite)"
+                />
+                <polygon points={stGeom.stOhBorePoly} fill="#FFFFFF" />
+              </g>
+            )}
 
             {/* Perforation zones render cleanly as outward casing-wall darts without shaded backdrop rectangles */}
 
@@ -2758,7 +3532,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               />
               <rect x={CX - 32} y="265" width="64" height="13" rx="1.5" fill="#475569" stroke="#0F172A" strokeWidth="1" />
               <rect x={CX - 42} y="278" width="84" height="16" rx="1.5" fill="#64748B" stroke="#0F172A" strokeWidth="1" />
-              <line x1="82" y1={TOP_Y} x2="246" y2={TOP_Y} stroke="#0F172A" strokeWidth="1.5" />
+              <line x1="82" y1={TOP_Y} x2={isActiveStraightSt ? 268 : 246} y2={TOP_Y} stroke="#0F172A" strokeWidth="1.5" />
             </g>
 
             {/* CONCENTRIC CASING STRINGS & LINERS (with API Liner Hangers at TOL) */}
@@ -2766,12 +3540,24 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               const hw = casingHalfWidths[Math.min(idx, casingHalfWidths.length - 1)];
               const prevHw = idx > 0 ? casingHalfWidths[idx - 1] : hw + 10;
               const runInfo = getCasingRunInfo(csg);
-              const shoeY = Math.max(TOP_Y + 18, depthToY(csg.shoeDepthFt));
+              // In Active-Straight ST mode, parent liners starting at/below T.O.W belong to the abandoned left stub;
+              // parent strings extending below T.O.W clip cleanly at winTopY on the active centerline!
+              if (isActiveStraightSt && stGeom && runInfo.isLiner && runInfo.topDepthFt >= stGeom.winTopMd - 0.5) {
+                return null;
+              }
+              const clippedAtWin = Boolean(isActiveStraightSt && stGeom && csg.shoeDepthFt > stGeom.winTopMd + 0.5);
+              const rawShoeY = Math.max(TOP_Y + 18, depthToY(csg.shoeDepthFt));
+              const shoeY = clippedAtWin && stGeom ? stGeom.winTopY : rawShoeY;
               const csgTopY = runInfo.isLiner
-                ? Math.min(shoeY - 14, Math.max(TOP_Y + 8, depthToY(runInfo.topDepthFt)))
+                ? Math.min(shoeY - 10, Math.max(TOP_Y + 8, depthToY(runInfo.topDepthFt)))
                 : TOP_Y;
               const prevShoeY =
-                idx > 0 ? Math.max(TOP_Y + 18, depthToY(sortedCasings[idx - 1].shoeDepthFt)) : TOP_Y;
+                idx > 0
+                  ? Math.min(
+                      shoeY,
+                      Math.max(TOP_Y + 18, depthToY(sortedCasings[idx - 1].shoeDepthFt))
+                    )
+                  : TOP_Y;
               const cementTopY = runInfo.isLiner ? csgTopY : idx <= 1 ? TOP_Y : prevShoeY;
               const active = hoveredId === csg.id;
               const strokeColor = `#${csg.colorHex}`;
@@ -2824,8 +3610,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     </>
                   ) : (
                     <>
-                      <rect x={CX - hw - openCementW} y={cementTopY} width={openCementW} height={Math.max(8, shoeY - cementTopY)} fill="url(#cad-cement-hatch)" />
-                      <rect x={CX + hw} y={cementTopY} width={openCementW} height={Math.max(8, shoeY - cementTopY)} fill="url(#cad-cement-hatch)" />
+                      <rect x={CX - hw - openCementW} y={cementTopY} width={openCementW} height={Math.max(4, shoeY - cementTopY)} fill="url(#cad-cement-hatch)" />
+                      <rect x={CX + hw} y={cementTopY} width={openCementW} height={Math.max(4, shoeY - cementTopY)} fill="url(#cad-cement-hatch)" />
                     </>
                   )}
 
@@ -2864,201 +3650,640 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     </g>
                   )}
 
-                  {/* Solid Casing / Liner Shoe Triangles */}
-                  <polygon points={`${CX - hw},${shoeY - 10} ${CX - hw},${shoeY} ${CX - hw - 9},${shoeY}`} fill={strokeColor} />
-                  <polygon points={`${CX + hw},${shoeY - 10} ${CX + hw},${shoeY} ${CX + hw + 9},${shoeY}`} fill={strokeColor} />
+                  {/* Solid Casing / Liner Shoe Triangles (omitted when clipped at T.O.W — shoe moves to Left Stub!) */}
+                  {!clippedAtWin && (
+                    <>
+                      <polygon points={`${CX - hw},${shoeY - 10} ${CX - hw},${shoeY} ${CX - hw - 9},${shoeY}`} fill={strokeColor} />
+                      <polygon points={`${CX + hw},${shoeY - 10} ${CX + hw},${shoeY} ${CX + hw + 9},${shoeY}`} fill={strokeColor} />
+                    </>
+                  )}
                 </g>
               );
             })}
 
-            {/* SIDETRACK (ST) BRANCH DRIVEN BY MINIMUM CURVATURE DEVIATION SURVEY */}
-            {activeSidetrack && (() => {
-              const stLabel = activeSidetrack.label || 'ST-1';
-              const winTopMd = activeSidetrack.topOfWindowMdFt;
-              const winBotMd = Math.max(
-                winTopMd + 10,
-                activeSidetrack.bottomOfWindowMdFt ?? winTopMd + 18
-              );
-              const whipMd = Math.max(winBotMd, activeSidetrack.whipstockDepthFt ?? winBotMd + 6);
-              const stTdMd = Math.max(
-                winBotMd + 50,
-                activeSidetrack.tdMdFt,
-                sidetrackTrajectory?.tdMdFt ?? 0,
-                ...activeSidetrack.casings.map((c) => c.shoeDepthFt)
-              );
+            {/* SIDETRACK (ST) RENDERER:
+                - Standard Sidetrack (`isActiveStraightSt`): ACTIVE ST-1 runs 100% straight vertical down `CX = 188`,
+                  while the ABANDONED Original Hole peels off cleanly to the left along a single smooth cubic Bézier stub!
+                - Dual-Branch (`!isActiveStraightSt`): Parent stays straight down `CX = 166` and ST-1 curves smoothly right. */}
+            {activeSidetrack && stGeom && isActiveStraightSt && (() => {
+              const {
+                winTopMd,
+                winTopY,
+                winBotY,
+                whipBaseY,
+                stWinHw,
+                openHw,
+                stTdY,
+                stTdCapHw,
+                stOhLeftPath,
+                stOhRightPath,
+                stubHw,
+                stubEndX,
+                stubEndY,
+                stubPts,
+                sampleLeftStub,
+                findStubTForY,
+                stSortedCasings,
+                stCasingHws,
+                offsetPath,
+                ribbonPoly,
+              } = stGeom;
 
-              const winTopY = Math.max(TOP_Y + 12, depthToY(winTopMd));
-              const winBotY = Math.max(winTopY + 16, depthToY(winBotMd));
-              const whipY = Math.max(winTopY + 12, depthToY(whipMd));
-              const parentBottomY = Math.max(winBotY + 24, depthToY(computed.header.tdMdFt));
+              // Compact ~22px Whipstock envelope inside the upper throat of the abandoned left stub
+              const stubWhipTopY = winTopY + 1.5;
+              const stubWhipRampBotY = stubWhipTopY + 16.5;
+              const stubWhipAnchorY = stubWhipRampBotY + 2.5;
+              const stubWhipBaseY =
+                activeSidetrack.method === 'whipstock_window'
+                  ? stubWhipAnchorY + 2.5
+                  : Math.min(stubEndY - 36, Math.max(winTopY + 22, whipBaseY));
 
-              // Enclosing parent casing half-width at Top of Window
-              const stWinHw = getBoreHwAtDepth(winTopMd);
-              const exitWallX = CX + stWinHw;
-              const availW = Math.max(115, 404 - exitWallX);
-              const availH = Math.max(70, bottomY - 18 - winTopY);
-
-              // Sample exact Minimum Curvature Deviation Survey for Sidetrack
-              const stSamples = sidetrackTrajectory
-                ? sampleTrajectoryRange(sidetrackTrajectory, winTopMd, stTdMd, 96)
-                : [];
-              const tieSample = sidetrackTrajectory
-                ? sampleTrajectoryAtMd(sidetrackTrajectory, winTopMd)
-                : null;
-              const maxAbsDVs =
-                tieSample && stSamples.length >= 2
-                  ? Math.max(...stSamples.map((s) => Math.abs(s.vsFt - tieSample.vsFt)))
-                  : 0;
-              const maxDTvd =
-                tieSample && stSamples.length >= 2
-                  ? Math.max(1, ...stSamples.map((s) => Math.max(0, s.tvdFt - tieSample.tvdFt)))
-                  : Math.max(1, stTdMd - winTopMd);
-
-              // Map true Minimum Curvature (dVs, dTvd) cleanly into the schematic corridor
-              const rawYScale = Math.max(0.02, (Math.max(winBotY + 45, depthToY(stTdMd)) - winTopY) / Math.max(1, stTdMd - winTopMd));
-              const tvdScale = Math.min(rawYScale, availH / maxDTvd);
-              const hasRealCurve = maxAbsDVs >= 5 && stSamples.length >= 2 && tieSample !== null;
-              const xScale = hasRealCurve
-                ? Math.min(availW / maxAbsDVs, Math.max(tvdScale * 2.4, Math.min(180, availW) / maxAbsDVs))
-                : 1;
-
-              // Centerline starts flush at exitWallX + slight throat clearance at winTopY, then follows true survey (dVs, dTvd)
-              interface StScreenPt {
-                mdFt: number;
-                sx: number;
-                sy: number;
-                tx: number;
-                ty: number;
-                nx: number;
-                ny: number;
-                angleDeg: number;
-              }
-
-              const mapStMdToXY = (md: number): { sx: number; sy: number } => {
-                const clampedMd = Math.max(winTopMd, Math.min(stTdMd, md));
-                if (hasRealCurve && sidetrackTrajectory && tieSample) {
-                  const s = sampleTrajectoryAtMd(sidetrackTrajectory, clampedMd);
-                  const dVs = Math.abs(s.vsFt - tieSample.vsFt);
-                  const dTvd = Math.max(0, s.tvdFt - tieSample.tvdFt);
-                  return {
-                    sx: Math.min(416, exitWallX + dVs * xScale),
-                    sy: Math.min(bottomY - 14, winTopY + dTvd * tvdScale),
-                  };
-                }
-                const t = (clampedMd - winTopMd) / Math.max(1, stTdMd - winTopMd);
-                const ease = Math.sin(t * Math.PI * 0.5);
-                return {
-                  sx: exitWallX + Math.min(145, availW * 0.72) * ease,
-                  sy: Math.min(bottomY - 14, winTopY + Math.min(availH * 0.85, (stTdMd - winTopMd) * rawYScale) * t),
-                };
-              };
-
-              const buildStPts = (mdStart: number, mdEnd: number, steps = 80): StScreenPt[] => {
-                const m0 = Math.max(winTopMd, mdStart);
-                const m1 = Math.max(m0 + 1, Math.min(stTdMd, mdEnd));
-                const raw: { mdFt: number; sx: number; sy: number }[] = [];
-                for (let i = 0; i <= steps; i++) {
-                  const md = m0 + ((m1 - m0) * i) / steps;
-                  const xy = mapStMdToXY(md);
-                  raw.push({ mdFt: md, sx: xy.sx, sy: xy.sy });
-                }
-                return raw.map((c, idx) => {
-                  const prev = raw[Math.max(0, idx - 1)];
-                  const next = raw[Math.min(raw.length - 1, idx + 1)];
-                  let dx = next.sx - prev.sx;
-                  let dy = next.sy - prev.sy;
-                  const mag = Math.hypot(dx, dy);
-                  if (mag < 1e-4) {
-                    dx = 0;
-                    dy = 1;
-                  } else {
-                    dx /= mag;
-                    dy /= mag;
-                  }
-                  return {
-                    mdFt: c.mdFt,
-                    sx: c.sx,
-                    sy: c.sy,
-                    tx: dx,
-                    ty: dy,
-                    nx: dy,
-                    ny: -dx,
-                    angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
-                  };
-                });
-              };
-
-              const sampleStPtAtMd = (md: number): StScreenPt => {
-                const d = Math.max(4, (stTdMd - winTopMd) * 0.008);
-                const p0 = mapStMdToXY(Math.max(winTopMd, md - d));
-                const p = mapStMdToXY(md);
-                const p1 = mapStMdToXY(Math.min(stTdMd, md + d));
-                let dx = p1.sx - p0.sx;
-                let dy = p1.sy - p0.sy;
-                const mag = Math.hypot(dx, dy);
-                if (mag < 1e-4) {
-                  dx = 0;
-                  dy = 1;
-                } else {
-                  dx /= mag;
-                  dy /= mag;
-                }
-                return {
-                  mdFt: md,
-                  sx: p.sx,
-                  sy: p.sy,
-                  tx: dx,
-                  ty: dy,
-                  nx: dy,
-                  ny: -dx,
-                  angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI - 90,
-                };
-              };
-
-              const offsetPath = (pts: StScreenPt[], off: number): string =>
-                pts
-                  .map(
-                    (p, idx) =>
-                      `${idx === 0 ? 'M' : 'L'} ${(p.sx + p.nx * off).toFixed(1)} ${(p.sy + p.ny * off).toFixed(1)}`
-                  )
-                  .join(' ');
-
-              const ribbonPoly = (pts: StScreenPt[], offA: number, offB: number): string => {
-                const a = pts.map((p) => `${(p.sx + p.nx * offA).toFixed(1)},${(p.sy + p.ny * offA).toFixed(1)}`);
-                const b = [...pts]
-                  .reverse()
-                  .map((p) => `${(p.sx + p.nx * offB).toFixed(1)},${(p.sy + p.ny * offB).toFixed(1)}`);
-                return [...a, ...b].join(' ');
-              };
-
-              const stSortedCasings = [...activeSidetrack.casings].sort(
-                (a, b) => a.shoeDepthFt - b.shoeDepthFt
-              );
-              const openHw = 10.5;
-              const getStHwAtMd = (md: number): number => {
-                for (let i = stSortedCasings.length - 1; i >= 0; i--) {
-                  const c = stSortedCasings[i];
-                  const cTop = c.isLiner ? Math.max(winTopMd, c.topDepthFt ?? winTopMd) : winTopMd;
-                  if (md >= cTop - 1 && md <= c.shoeDepthFt + 1) {
-                    return Math.max(8, 13.5 - i * 2.4);
-                  }
-                }
-                return openHw;
-              };
-
-              const stOpenPts = buildStPts(winTopMd, stTdMd, 90);
-              const stTdPt = stOpenPts[stOpenPts.length - 1];
-
-              // Parent abandoned hole double-line break (//) below window
+              // Abandoned parent barriers at/below T.O.W — rendered on the muted Left Stub strictly below whipstock base!
               const parentPlugsBelow = computed.barriers
-                .filter((b) => !isItemOnSidetrack(b.branch, activeSidetrack) && b.topDepthFt > winBotMd)
+                .filter((b) => !isItemOnSidetrack(b.branch, activeSidetrack) && b.topDepthFt >= winTopMd - 1)
                 .sort((a, b) => a.topDepthFt - b.topDepthFt);
-              const firstParentPlugY = parentPlugsBelow[0] ? depthToY(parentPlugsBelow[0].topDepthFt) : null;
+
+              // Place parent plugs strictly below stubWhipBaseY with a clean gap AND leave >= 32px at stub bottom for //
+              const maxStubPlugY = Math.max(stubWhipBaseY + 22, stubEndY - 32);
+              const placedStubPlugs: Array<{
+                bar: (typeof parentPlugsBelow)[number];
+                yCenter: number;
+                topEdge: number;
+                botEdge: number;
+                tCenter: number;
+              }> = [];
+              let stubPlugCursorY = stubWhipBaseY + 18;
+              parentPlugsBelow.forEach((bar) => {
+                const hasCap = bar.kind === 'bridge_plug' && (bar.cementCapFt ?? 0) > 0;
+                const topPad = bar.kind === 'cement_plug' ? 7.5 : hasCap ? 10.5 : 5;
+                const botPad = bar.kind === 'cement_plug' ? 7.5 : 5;
+                const minAllowedY = Math.max(stubPlugCursorY, stubWhipBaseY + 11 + topPad);
+                const rawTargetY = Math.min(depthToY(bar.topDepthFt), maxStubPlugY);
+                const clampedY = Math.min(maxStubPlugY, Math.max(minAllowedY, rawTargetY));
+                placedStubPlugs.push({
+                  bar,
+                  yCenter: clampedY,
+                  topEdge: clampedY - topPad,
+                  botEdge: clampedY + botPad,
+                  tCenter: findStubTForY(clampedY),
+                });
+                stubPlugCursorY = clampedY + botPad + 15;
+              });
+
+              // Separate // architectural break cleanly from every Bridge Plug (>= 14px edge clearance)
+              let stubBreakY: number;
+              if (placedStubPlugs.length === 0) {
+                stubBreakY = Math.min(
+                  stubEndY - 14,
+                  stubWhipBaseY + Math.max(22, (stubEndY - stubWhipBaseY) * 0.5)
+                );
+              } else {
+                const deepestPlug = placedStubPlugs[placedStubPlugs.length - 1];
+                const shallowestPlug = placedStubPlugs[0];
+                const belowCandY = deepestPlug.botEdge + 16;
+                const aboveGapTop = stubWhipBaseY + 14;
+                const aboveGapBot = shallowestPlug.topEdge - 14;
+                if (belowCandY <= stubEndY - 10) {
+                  stubBreakY = Math.min(stubEndY - 11, Math.max(belowCandY, stubEndY - 15));
+                } else if (aboveGapBot >= aboveGapTop) {
+                  stubBreakY = (aboveGapTop + aboveGapBot) * 0.5;
+                } else {
+                  stubBreakY = Math.min(stubEndY - 9, deepestPlug.botEdge + 14);
+                }
+              }
+              const stubBreakPt = sampleLeftStub(findStubTForY(stubBreakY));
+              const stubEndPt = stubPts[stubPts.length - 1];
+
+              // Compact muted left-stub summary aligned clear of BOTH MD ruler (x=82) and active ST-1 left rock wall
+              const firstBp = parentPlugsBelow[0];
+              const abndSummaryLine1 = firstBp
+                ? `${firstBp.kind === 'cement_plug' ? 'Cmt' : 'BP'} @ ${Math.round(firstBp.topDepthFt).toLocaleString()}'`
+                : null;
+              const abndSummaryLine2 = `TD ${Math.round(computed.header.tdMdFt).toLocaleString()}' MD`;
+              const stubCaptionX = Math.max(84, Math.min(stubEndX - 6, CX - openHw - 74));
+
+              // Exposed ST-1 open hole below deepest ST casing shoe for clean inside/outside label
+              const deepestStShoeMd = stSortedCasings.reduce(
+                (max, c) => Math.max(max, c.shoeDepthFt),
+                winTopMd
+              );
+              const stExposedTopY = Math.min(stTdY, Math.max(winTopY, depthToY(deepestStShoeMd)));
+              const stExposedSpan = stTdY - stExposedTopY;
+              const stExposedMidY = (stExposedTopY + stTdY) / 2;
+              const stOhCleanSize = (activeSidetrack.openHoleSizeIn || `${stGeom.stOhDiaIn.toFixed(2)}"`).trim();
+              const stOhLabel = `${stOhCleanSize.endsWith('"') ? stOhCleanSize : `${stOhCleanSize}"`} OH`;
+
+              // Kick-off cement plug slice along top of left stub (for section_mill & open_hole_sidetrack)
+              const kopTopT = findStubTForY(
+                activeSidetrack.method === 'section_mill' ? winBotY - 2 : winTopY + 4
+              );
+              const kopBotT = findStubTForY(stubWhipBaseY);
+              const kopStubPts: typeof stubPts = Array.from({ length: 14 }, (_, k) =>
+                sampleLeftStub(kopTopT + ((kopBotT - kopTopT) * k) / 13)
+              );
+
+              return (
+                <g>
+                  {/* 1. ABANDONED ORIGINAL HOLE STUB (Left Side, Single Smooth Cubic Bézier, Muted & Self-Contained) */}
+                  <g opacity="0.62">
+                    {/* Muted cement flank + pale interior + slate walls */}
+                    <polygon
+                      points={ribbonPoly(stubPts, -(stubHw + 3.2), -stubHw)}
+                      fill="url(#cad-cement-hatch)"
+                      opacity="0.55"
+                    />
+                    <polygon
+                      points={ribbonPoly(stubPts, stubHw, stubHw + 3.2)}
+                      fill="url(#cad-cement-hatch)"
+                      opacity="0.55"
+                    />
+                    <polygon points={ribbonPoly(stubPts, -stubHw, stubHw)} fill="#F8FAFC" />
+                    <path
+                      d={offsetPath(stubPts, -stubHw)}
+                      fill="none"
+                      stroke="#64748B"
+                      strokeWidth="2.0"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d={offsetPath(stubPts, stubHw)}
+                      fill="none"
+                      stroke="#64748B"
+                      strokeWidth="2.0"
+                      strokeLinecap="round"
+                    />
+                    {/* Muted stub bottom termination cap / abandoned shoe ticks */}
+                    <g
+                      transform={`translate(${stubEndPt.sx.toFixed(1)}, ${stubEndPt.sy.toFixed(
+                        1
+                      )}) rotate(${stubEndPt.angleDeg.toFixed(1)})`}
+                    >
+                      <polygon points={`${-stubHw},-6 ${-stubHw},0 ${-stubHw - 4.5},0`} fill="#64748B" />
+                      <polygon points={`${stubHw},-6 ${stubHw},0 ${stubHw + 4.5},0`} fill="#64748B" />
+                      <line x1={-(stubHw + 4)} y1="0" x2={stubHw + 4} y2="0" stroke="#64748B" strokeWidth="1.4" />
+                    </g>
+
+                    {/* Kick-Off Cement Plug at top of abandoned stub (Section Mill or Open-Hole Sidetrack) */}
+                    {(activeSidetrack.method === 'section_mill' ||
+                      activeSidetrack.method === 'open_hole_sidetrack') &&
+                      kopStubPts.length >= 2 && (
+                        <polygon
+                          points={ribbonPoly(kopStubPts, -(stubHw - 1.1), stubHw - 1.1)}
+                          fill="url(#cad-plug-hatch)"
+                          stroke="#334155"
+                          strokeWidth="1.0"
+                        />
+                      )}
+
+                    {/* Parent Isolation Bridge Plugs / PBTD Cement Plugs strictly BELOW Whipstock base */}
+                    {placedStubPlugs.map(({ bar, yCenter, tCenter }) => {
+                      const pt = sampleLeftStub(tCenter);
+                      const pHw = Math.max(4.5, stubHw - 1.0);
+                      if (bar.kind === 'cement_plug') {
+                        const t0 = findStubTForY(Math.max(stubWhipBaseY + 10, yCenter - 7));
+                        const t1 = findStubTForY(Math.min(stubEndY - 8, yCenter + 7.5));
+                        const cPts = Array.from({ length: 10 }, (_, k) =>
+                          sampleLeftStub(t0 + ((t1 - t0) * k) / 9)
+                        );
+                        return (
+                          <polygon
+                            key={`abnd-stub-bar-${bar.id}`}
+                            points={ribbonPoly(cPts, -pHw, pHw)}
+                            fill="url(#cad-plug-hatch)"
+                            stroke="#334155"
+                            strokeWidth="1.0"
+                          />
+                        );
+                      }
+                      return (
+                        <g
+                          key={`abnd-stub-bar-${bar.id}`}
+                          transform={`translate(${pt.sx.toFixed(1)}, ${pt.sy.toFixed(
+                            1
+                          )}) rotate(${pt.angleDeg.toFixed(1)})`}
+                        >
+                          {bar.kind === 'bridge_plug' && (bar.cementCapFt ?? 0) > 0 && (
+                            <rect
+                              x={-pHw}
+                              y="-10.5"
+                              width={pHw * 2}
+                              height="5.5"
+                              fill="url(#cad-plug-hatch)"
+                              stroke="#475569"
+                              strokeWidth="0.7"
+                            />
+                          )}
+                          <rect
+                            x={-pHw}
+                            y="-5"
+                            width={pHw * 2}
+                            height="10"
+                            rx="1"
+                            fill="#334155"
+                            stroke="#0F172A"
+                            strokeWidth="0.95"
+                          />
+                          <line x1={-pHw} y1="-5" x2={pHw} y2="5" stroke="#CBD5E1" strokeWidth="0.8" />
+                          <line x1={pHw} y1="-5" x2={-pHw} y2="5" stroke="#CBD5E1" strokeWidth="0.8" />
+                        </g>
+                      );
+                    })}
+
+                    {/* Double-Line Architectural Break (//) on abandoned original-hole stub */}
+                    <g
+                      transform={`translate(${stubBreakPt.sx.toFixed(1)}, ${stubBreakPt.sy.toFixed(
+                        1
+                      )}) rotate(${stubBreakPt.angleDeg.toFixed(1)})`}
+                    >
+                      <polygon
+                        points={`${-(stubHw + 5.5)},-3.0 ${stubHw + 5.5},-0.8 ${stubHw + 5.5},3.0 ${-(stubHw + 5.5)},0.8`}
+                        fill="#FFFFFF"
+                      />
+                      <line x1={-(stubHw + 5.5)} y1="-3.0" x2={stubHw + 5.5} y2="-0.8" stroke="#334155" strokeWidth="1.2" />
+                      <line x1={-(stubHw + 5.5)} y1="0.8" x2={stubHw + 5.5} y2="3.0" stroke="#334155" strokeWidth="1.2" />
+                    </g>
+                  </g>
+
+                  {/* Compact Muted Caption Tucked Below Left Stub (strictly clear of MD ruler x=82 & active ST-1!) */}
+                  <g>
+                    <text
+                      x={stubCaptionX}
+                      y={stubEndY + 12.5}
+                      textAnchor="start"
+                      className="font-mono"
+                      fontSize="6.8"
+                      fontWeight="800"
+                      fill="#475569"
+                      stroke="#FFFFFF"
+                      strokeWidth="3"
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
+                    >
+                      Orig. Hole (Abnd)
+                    </text>
+                    {abndSummaryLine1 && (
+                      <text
+                        x={stubCaptionX}
+                        y={stubEndY + 21.5}
+                        textAnchor="start"
+                        className="font-mono"
+                        fontSize="6.6"
+                        fontWeight="700"
+                        fill="#64748B"
+                        stroke="#FFFFFF"
+                        strokeWidth="3"
+                        strokeLinejoin="round"
+                        style={{ paintOrder: 'stroke' }}
+                      >
+                        {abndSummaryLine1}
+                      </text>
+                    )}
+                    <text
+                      x={stubCaptionX}
+                      y={stubEndY + (abndSummaryLine1 ? 30.2 : 21.5)}
+                      textAnchor="start"
+                      className="font-mono"
+                      fontSize="6.6"
+                      fontWeight="700"
+                      fill="#64748B"
+                      stroke="#FFFFFF"
+                      strokeWidth="3"
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
+                    >
+                      {abndSummaryLine2}
+                    </text>
+                  </g>
+
+                  {/* 2. ACTIVE STRAIGHT ST-1 OPEN HOLE WALLS + RIGHT STEP-IN SHOULDER + HORIZONTAL TD CAP */}
+                  <g>
+                    {/* Crisp transition shoulder at T.O.W where right parent casing wall steps in to ST-1 open hole */}
+                    {stWinHw > openHw + 1 && (
+                      <line
+                        x1={CX + openHw}
+                        y1={winTopY}
+                        x2={CX + stWinHw}
+                        y2={winTopY}
+                        stroke="#334155"
+                        strokeWidth="1.8"
+                      />
+                    )}
+                    <path
+                      d={stOhLeftPath}
+                      fill="none"
+                      stroke="#0F766E"
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d={stOhRightPath}
+                      fill="none"
+                      stroke="#0F766E"
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    {/* Crisp Horizontal ST-1 TD Cap (±(hw + 6), NEVER an oversized diagonal line!) */}
+                    <line
+                      x1={CX - stTdCapHw - 6}
+                      y1={stTdY}
+                      x2={CX + stTdCapHw + 6}
+                      y2={stTdY}
+                      stroke="#0F766E"
+                      strokeWidth="2.6"
+                    />
+                    {/* Exposed ST-1 Open Hole Label (only if open hole extends visibly below deepest ST shoe) */}
+                    {stExposedSpan >= 26 && (() => {
+                      const isNarrowStOh = openHw < 22;
+                      const fs = openHw >= 30 ? 9.5 : openHw >= 24 ? 8.6 : 7.6;
+                      if (isNarrowStOh) {
+                        const wallR = CX + openHw + 3.5;
+                        return (
+                          <g>
+                            <line x1={wallR} y1={stExposedMidY} x2={wallR + 6} y2={stExposedMidY} stroke="#0F766E" strokeWidth="1" />
+                            <text
+                              x={wallR + 8.5}
+                              y={stExposedMidY + 3}
+                              textAnchor="start"
+                              className="font-mono"
+                              fontSize={fs}
+                              fontWeight="800"
+                              fill="#0F766E"
+                              stroke="#FFFFFF"
+                              strokeWidth="3"
+                              strokeLinejoin="round"
+                              style={{ paintOrder: 'stroke' }}
+                            >
+                              {stOhLabel}
+                            </text>
+                          </g>
+                        );
+                      }
+                      return (
+                        <text
+                          x={CX}
+                          y={stExposedMidY + 3}
+                          textAnchor="middle"
+                          className="font-mono"
+                          fontSize={fs}
+                          fontWeight="800"
+                          fill="#0F766E"
+                          stroke="#FFFFFF"
+                          strokeWidth="3"
+                          strokeLinejoin="round"
+                          style={{ paintOrder: 'stroke' }}
+                        >
+                          {stOhLabel}
+                        </text>
+                      );
+                    })()}
+                  </g>
+
+                  {/* 3. CLEAN SIDETRACK JUNCTION AT T.O.W (Compact ~22px Whipstock Ramp / Section Mill Bevels) */}
+                  {activeSidetrack.method === 'whipstock_window' && (() => {
+                    const leftParentX = CX - stWinHw;
+                    const wInner = Math.max(5.5, stubHw - 1.0);
+                    const topPt = sampleLeftStub(findStubTForY(stubWhipTopY));
+                    const midPt = sampleLeftStub(findStubTForY(stubWhipTopY + 8.5));
+                    const footPt = sampleLeftStub(findStubTForY(stubWhipRampBotY));
+                    const anchorPt = sampleLeftStub(findStubTForY(stubWhipAnchorY));
+                    // Compact wedge sitting cleanly inside the upper stub throat, sloping rightward into active ST-1
+                    const tipX = topPt.sx - topPt.nx * wInner;
+                    const tipY = topPt.sy - topPt.ny * wInner;
+                    const baseLx = footPt.sx - footPt.nx * wInner;
+                    const baseLy = footPt.sy - footPt.ny * wInner;
+                    const baseRx = footPt.sx + footPt.nx * wInner;
+                    const baseRy = footPt.sy + footPt.ny * wInner;
+                    const ctrlX = midPt.sx - midPt.nx * (wInner * 0.22);
+                    const ctrlY = midPt.sy - midPt.ny * (wInner * 0.22);
+                    return (
+                      <g>
+                        {/* Milled exit notch bevel on left parent casing wall at T.O.W */}
+                        <line
+                          x1={leftParentX - 4}
+                          y1={winTopY - 1.5}
+                          x2={leftParentX + 3.5}
+                          y2={winTopY + 1}
+                          stroke="#0F172A"
+                          strokeWidth="1.5"
+                        />
+                        {/* Compact Metallic Concave Whipstock Ramp (~17px ramp + 5px anchor = ~22px total) */}
+                        <path
+                          d={`M ${tipX.toFixed(1)} ${tipY.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${baseRx.toFixed(1)} ${baseRy.toFixed(1)} L ${baseLx.toFixed(1)} ${baseLy.toFixed(1)} Z`}
+                          fill="url(#cad-whip-metal)"
+                          stroke="#0F172A"
+                          strokeWidth="1.1"
+                          strokeLinejoin="round"
+                        />
+                        {/* Concave metallic face highlight */}
+                        <path
+                          d={`M ${(tipX + 1.2).toFixed(1)} ${(tipY + 1.4).toFixed(1)} Q ${(ctrlX + 0.9).toFixed(1)} ${ctrlY.toFixed(1)} ${(baseRx - 1.0).toFixed(1)} ${(baseRy - 0.5).toFixed(1)}`}
+                          fill="none"
+                          stroke="#F8FAFC"
+                          strokeWidth="1.0"
+                          strokeOpacity="0.9"
+                        />
+                        {/* Compact Solid Whipstock Anchor / Packer Foot seated cleanly in abandoned stub throat */}
+                        <g
+                          transform={`translate(${anchorPt.sx.toFixed(1)}, ${anchorPt.sy.toFixed(
+                            1
+                          )}) rotate(${anchorPt.angleDeg.toFixed(1)})`}
+                        >
+                          <rect
+                            x={-wInner}
+                            y="-2.5"
+                            width={wInner * 2}
+                            height="5"
+                            rx="0.8"
+                            fill="#1E293B"
+                            stroke="#0F172A"
+                            strokeWidth="0.9"
+                          />
+                        </g>
+                      </g>
+                    );
+                  })()}
+
+                  {activeSidetrack.method === 'section_mill' && (
+                    <g>
+                      {/* Clean milled bevel ticks on BOTH parent casing walls at top of section mill */}
+                      <line x1={CX - stWinHw - 4.5} y1={winTopY} x2={CX - stWinHw + 4} y2={winTopY} stroke="#0F172A" strokeWidth="1.6" />
+                      <line x1={CX + stWinHw - 4} y1={winTopY} x2={CX + stWinHw + 4.5} y2={winTopY} stroke="#0F172A" strokeWidth="1.6" />
+                    </g>
+                  )}
+
+                  {/* 4. ACTIVE STRAIGHT VERTICAL ST-1 CASING & LINER STRINGS ALONG CX = 188 */}
+                  {stSortedCasings.map((csg, idx) => {
+                    const hw = stCasingHws[idx];
+                    const cTopMd = csg.isLiner ? csg.topDepthFt ?? winTopMd : 0;
+                    const cTopY = csg.isLiner
+                      ? Math.max(TOP_Y + 8, depthToY(cTopMd))
+                      : TOP_Y;
+                    const cShoeY = Math.min(
+                      bottomY - 6,
+                      Math.max(cTopY + 14, depthToY(csg.shoeDepthFt))
+                    );
+                    const cColor = `#${csg.colorHex}`;
+                    const hasParentLap = csg.isLiner && cTopMd < winTopMd;
+                    const parentLapBoreHw = hasParentLap
+                      ? getParentBoreHwAtDepth(cTopMd)
+                      : stWinHw;
+                    const lapCmtW = Math.max(2.6, Math.min(5.5, parentLapBoreHw - hw - 1.0));
+                    const openCmtW = Math.max(3.2, Math.min(6.5, openHw - hw));
+                    const active = hoveredId === csg.id;
+
+                    return (
+                      <g
+                        key={`vert-straight-st-csg-${csg.id}`}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setHoveredId(csg.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                      >
+                        {/* Cement sheath above T.O.W (liner lap or tie-back annulus) */}
+                        {cTopY < winTopY && (
+                          <>
+                            <rect
+                              x={CX - hw - lapCmtW}
+                              y={cTopY}
+                              width={lapCmtW}
+                              height={Math.max(2, Math.min(cShoeY, winTopY) - cTopY)}
+                              fill="url(#cad-cement-hatch)"
+                            />
+                            <rect
+                              x={CX + hw}
+                              y={cTopY}
+                              width={lapCmtW}
+                              height={Math.max(2, Math.min(cShoeY, winTopY) - cTopY)}
+                              fill="url(#cad-cement-hatch)"
+                            />
+                          </>
+                        )}
+                        {/* Cement sheath below T.O.W inside ST-1 open hole */}
+                        {cShoeY > winTopY && (
+                          <>
+                            <rect
+                              x={CX - hw - openCmtW}
+                              y={Math.max(cTopY, winTopY)}
+                              width={openCmtW}
+                              height={Math.max(2, cShoeY - Math.max(cTopY, winTopY))}
+                              fill="url(#cad-cement-hatch)"
+                            />
+                            <rect
+                              x={CX + hw}
+                              y={Math.max(cTopY, winTopY)}
+                              width={openCmtW}
+                              height={Math.max(2, cShoeY - Math.max(cTopY, winTopY))}
+                              fill="url(#cad-cement-hatch)"
+                            />
+                          </>
+                        )}
+                        {/* Clean White Interior */}
+                        <rect
+                          x={CX - hw}
+                          y={cTopY}
+                          width={hw * 2}
+                          height={Math.max(4, cShoeY - cTopY)}
+                          fill="#FFFFFF"
+                        />
+                        {/* Straight Vertical Steel Walls */}
+                        <line
+                          x1={CX - hw}
+                          y1={cTopY}
+                          x2={CX - hw}
+                          y2={cShoeY}
+                          stroke={cColor}
+                          strokeWidth={active ? 4.0 : 2.8}
+                        />
+                        <line
+                          x1={CX + hw}
+                          y1={cTopY}
+                          x2={CX + hw}
+                          y2={cShoeY}
+                          stroke={cColor}
+                          strokeWidth={active ? 4.0 : 2.8}
+                        />
+                        {/* API Liner Hanger Double-Wedge Slips & TOL Tag inside Parent Casing */}
+                        {csg.isLiner && (
+                          <g>
+                            <polygon
+                              points={`${CX - hw},${cTopY} ${CX - Math.min(parentLapBoreHw - 1, hw + 6.5)},${cTopY + 5} ${CX - hw},${cTopY + 11}`}
+                              fill={cColor}
+                              stroke="#0F172A"
+                              strokeWidth="0.7"
+                            />
+                            <polygon
+                              points={`${CX + hw},${cTopY} ${CX + Math.min(parentLapBoreHw - 1, hw + 6.5)},${cTopY + 5} ${CX + hw},${cTopY + 11}`}
+                              fill={cColor}
+                              stroke="#0F172A"
+                              strokeWidth="0.7"
+                            />
+                            <line x1={CX - hw - 3} y1={cTopY} x2={CX - hw + 2.5} y2={cTopY} stroke="#0F172A" strokeWidth="1.7" />
+                            <line x1={CX + hw - 2.5} y1={cTopY} x2={CX + hw + 3} y2={cTopY} stroke="#0F172A" strokeWidth="1.7" />
+                            <text
+                              x={CX - parentLapBoreHw - 5}
+                              y={cTopY + 8}
+                              textAnchor="end"
+                              className="font-mono"
+                              fontSize="7"
+                              fontWeight="800"
+                              fill={cColor}
+                            >
+                              TOL
+                            </text>
+                          </g>
+                        )}
+                        {/* Solid Casing / Liner Shoe Triangles */}
+                        <polygon points={`${CX - hw},${cShoeY - 9.5} ${CX - hw},${cShoeY} ${CX - hw - 8},${cShoeY}`} fill={cColor} />
+                        <polygon points={`${CX + hw},${cShoeY - 9.5} ${CX + hw},${cShoeY} ${CX + hw + 8},${cShoeY}`} fill={cColor} />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
+
+            {/* DUAL-BRANCH SIDETRACK MODE (when parent hole is NOT abandoned below T.O.W) */}
+            {activeSidetrack && stGeom && !isActiveStraightSt && (() => {
+              const {
+                winTopMd,
+                winBotMd,
+                winTopY,
+                winBotY,
+                whipBaseY,
+                parentBottomY,
+                stWinHw,
+                exitWallX,
+                openHw,
+                stSortedCasings,
+                stCasingHws,
+                getStHwAtMd,
+                buildStPts,
+                buildContinuousStPts,
+                sampleStPtAtMd,
+                offsetPath,
+                ribbonPoly,
+                stOpenPts,
+                stTdPt,
+              } = stGeom;
+
+              // Parent abandoned hole double-line break (//) strictly below whipstock base & above first parent plug
+              const parentPlugsBelow = computed.barriers
+                .filter((b) => !isItemOnSidetrack(b.branch, activeSidetrack) && b.topDepthFt >= winTopMd - 1)
+                .sort((a, b) => a.topDepthFt - b.topDepthFt);
+              const firstParentPlugVis = parentPlugsBelow[0]
+                ? getBarrierVisualLayout(parentPlugsBelow[0])
+                : null;
+              const firstParentPlugTopY = firstParentPlugVis
+                ? firstParentPlugVis.visY - firstParentPlugVis.bpHalfH - firstParentPlugVis.capH
+                : null;
               const breakY =
-                activeSidetrack.abandonParentBelowWindow && parentBottomY > winBotY + 26
-                  ? firstParentPlugY && firstParentPlugY > winBotY + 26
-                    ? (winBotY + firstParentPlugY) * 0.52
-                    : Math.min(parentBottomY - 16, winBotY + Math.min(68, (parentBottomY - winBotY) * 0.35))
+                activeSidetrack.abandonParentBelowWindow && parentBottomY > whipBaseY + 34
+                  ? firstParentPlugTopY !== null && firstParentPlugTopY > whipBaseY + 26
+                    ? (whipBaseY + firstParentPlugTopY) * 0.5
+                    : firstParentPlugTopY === null
+                    ? Math.min(parentBottomY - 16, whipBaseY + Math.min(62, (parentBottomY - whipBaseY) * 0.4))
+                    : null
                   : null;
 
               const stPerfs = computed.perforations.filter((p) =>
@@ -3070,30 +4295,68 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
               return (
                 <g>
-                  {/* Subtle dimmed mask on abandoned parent hole below window */}
-                  {activeSidetrack.abandonParentBelowWindow && parentBottomY > winBotY + 4 && (
+                  {/* Subtle dimmed mask on abandoned parent hole below whipstock/kick-off base */}
+                  {activeSidetrack.abandonParentBelowWindow && parentBottomY > whipBaseY + 2 && (
                     <rect
                       x={CX - stWinHw - 8}
-                      y={winBotY}
+                      y={whipBaseY}
                       width={(stWinHw + 8) * 2}
-                      height={Math.max(4, parentBottomY - winBotY)}
+                      height={Math.max(4, parentBottomY - whipBaseY)}
                       fill="#F1F5F9"
-                      fillOpacity="0.46"
+                      fillOpacity="0.48"
                     />
                   )}
 
-                  {/* Clean Milled Casing Window Cutout opening on right wall of parent casing */}
-                  {activeSidetrack.method !== 'open_hole_sidetrack' && (
-                    <rect
-                      x={exitWallX - 2.5}
-                      y={winTopY}
-                      width="11"
-                      height={Math.max(16, winBotY - winTopY + 4)}
-                      fill="#FFFFFF"
-                    />
+                  {/* Method-Specific Milled Cutout on Parent Casing Wall(s) */}
+                  {activeSidetrack.method === 'whipstock_window' && (
+                    <g>
+                      {/* Milled window cutout ONLY on right/exit wall */}
+                      <rect
+                        x={exitWallX - 2.4}
+                        y={winTopY}
+                        width="10"
+                        height={Math.max(16, winBotY - winTopY)}
+                        fill="#FFFFFF"
+                      />
+                      {/* Milled casing bevel lips at Top & Bottom of Window */}
+                      <line
+                        x1={exitWallX - 3.5}
+                        y1={winTopY}
+                        x2={exitWallX + 4.5}
+                        y2={winTopY - 2}
+                        stroke="#0F172A"
+                        strokeWidth="1.4"
+                      />
+                      <line
+                        x1={exitWallX - 3.5}
+                        y1={winBotY}
+                        x2={exitWallX + 4.5}
+                        y2={winBotY + 2}
+                        stroke="#0F172A"
+                        strokeWidth="1.4"
+                      />
+                    </g>
                   )}
 
-                  {/* Double-Line Architectural Break (//) on abandoned parent casing below window */}
+                  {activeSidetrack.method === 'section_mill' && (
+                    <g>
+                      {/* Full 360° milled casing section: remove BOTH left & right parent casing walls */}
+                      <rect
+                        x={CX - stWinHw - 5.5}
+                        y={winTopY}
+                        width={(stWinHw + 5.5) * 2}
+                        height={Math.max(18, winBotY - winTopY)}
+                        fill="#FFFFFF"
+                      />
+                      {/* Milled casing stub bevel ticks on BOTH walls at top & bottom of milled window */}
+                      <line x1={CX - stWinHw - 4} y1={winTopY} x2={CX - stWinHw + 4} y2={winTopY} stroke="#0F172A" strokeWidth="1.6" />
+                      <line x1={CX + stWinHw - 4} y1={winTopY} x2={CX + stWinHw + 4} y2={winTopY} stroke="#0F172A" strokeWidth="1.6" />
+                      <line x1={CX - stWinHw - 4} y1={winBotY} x2={CX - stWinHw + 4} y2={winBotY} stroke="#0F172A" strokeWidth="1.6" />
+                      <line x1={CX + stWinHw - 4} y1={winBotY} x2={CX + stWinHw + 4} y2={winBotY} stroke="#0F172A" strokeWidth="1.6" />
+                    </g>
+                  )}
+
+                  {/* Double-Line Architectural Break (//) on abandoned parent casing strictly below whipstock base */}
                   {breakY !== null && (
                     <g>
                       <polygon
@@ -3119,14 +4382,14 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     </g>
                   )}
 
-                  {/* Sidetrack Open Hole (Dashed borehole along exact Deviation Survey curve) */}
+                  {/* Sidetrack Open Hole (Proportional borehole smoothly exiting window along Minimum Curvature curve) */}
                   {stOpenPts.length >= 2 && (
                     <g>
                       <polygon points={ribbonPoly(stOpenPts, -openHw, openHw)} fill="#FFFFFF" />
                       <polygon
                         points={ribbonPoly(stOpenPts, -openHw, openHw)}
                         fill="#ECFEFF"
-                        fillOpacity="0.42"
+                        fillOpacity="0.40"
                       />
                       <path
                         d={offsetPath(stOpenPts, -openHw)}
@@ -3145,22 +4408,100 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     </g>
                   )}
 
-                  {/* Sidetrack Casing / Liner Strings (Survey-curved walls + Cement + Tangent-Aligned Shoes) */}
+                  {/* Method-Specific Kick-Off Hardware / Cement Plug (rendered BEFORE ST casing lap/tie-back so pipe flows cleanly past) */}
+                  {activeSidetrack.method === 'whipstock_window' && (() => {
+                    const leftWallX = CX - stWinHw + 2.0;
+                    const rightWallX = CX + stWinHw - 2.0;
+                    const footTopY = whipBaseY - 6;
+                    const ctrlX = CX - stWinHw * 0.15;
+                    const ctrlY = (winTopY + winBotY) * 0.56;
+                    return (
+                      <g>
+                        {/* Tapered Concave Metallic Whipstock Ramp deflecting smoothly into milled window */}
+                        <path
+                          d={`M ${leftWallX.toFixed(1)} ${winTopY.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${rightWallX.toFixed(1)} ${winBotY.toFixed(1)} L ${rightWallX.toFixed(1)} ${footTopY.toFixed(1)} L ${leftWallX.toFixed(1)} ${footTopY.toFixed(1)} Z`}
+                          fill="url(#cad-whip-metal)"
+                          stroke="#0F172A"
+                          strokeWidth="1.15"
+                          strokeLinejoin="round"
+                        />
+                        {/* Whipstock concave guide-channel highlight */}
+                        <path
+                          d={`M ${(leftWallX + 1.4).toFixed(1)} ${(winTopY + 2).toFixed(1)} Q ${(ctrlX + 1.2).toFixed(1)} ${ctrlY.toFixed(1)} ${(rightWallX - 0.8).toFixed(1)} ${winBotY.toFixed(1)}`}
+                          fill="none"
+                          stroke="#F8FAFC"
+                          strokeWidth="1.1"
+                          strokeOpacity="0.85"
+                        />
+                        {/* Whipstock Anchor / Packer Foot strictly at base */}
+                        <rect
+                          x={leftWallX - 0.8}
+                          y={footTopY}
+                          width={rightWallX - leftWallX + 1.6}
+                          height="6"
+                          rx="0.8"
+                          fill="#1E293B"
+                          stroke="#0F172A"
+                          strokeWidth="1"
+                        />
+                        <polygon points={`${leftWallX - 1.5},${footTopY + 1} ${leftWallX + 2.5},${footTopY + 3} ${leftWallX - 1.5},${footTopY + 5}`} fill="#0F172A" />
+                        <polygon points={`${rightWallX + 1.5},${footTopY + 1} ${rightWallX - 2.5},${footTopY + 3} ${rightWallX + 1.5},${footTopY + 5}`} fill="#0F172A" />
+                      </g>
+                    );
+                  })()}
+
+                  {activeSidetrack.method === 'section_mill' && (
+                    <g>
+                      {/* Hatched Kick-Off Cement Plug seated inside milled section & parent bore below kick-off */}
+                      <rect
+                        x={CX - stWinHw + 1.5}
+                        y={winBotY - 3}
+                        width={(stWinHw - 1.5) * 2}
+                        height={Math.max(18, whipBaseY - (winBotY - 3))}
+                        fill="url(#cad-plug-hatch)"
+                        stroke="#0F172A"
+                        strokeWidth="1.1"
+                      />
+                    </g>
+                  )}
+
+                  {activeSidetrack.method === 'open_hole_sidetrack' && (
+                    <g>
+                      {/* Hatched Kick-Off Cement Plug inside open hole below kick-off point (NO metallic whipstock!) */}
+                      <polygon
+                        points={`${CX - stWinHw + 1.5},${winTopY + 1} ${CX + stWinHw - 1.5},${winTopY + 7} ${CX + stWinHw - 1.5},${whipBaseY} ${CX - stWinHw + 1.5},${whipBaseY}`}
+                        fill="url(#cad-plug-hatch)"
+                        stroke="#0F172A"
+                        strokeWidth="1.1"
+                      />
+                    </g>
+                  )}
+
+                  {/* Sidetrack Casing & Liner Strings: Proportional widths, true Liner Lap + Hanger Slips, Full Tie-Back from Surface */}
                   {stSortedCasings.map((csg, idx) => {
-                    const hw = Math.max(8, 13.5 - idx * 2.4);
-                    const cTopMd = csg.isLiner
-                      ? Math.max(winTopMd, csg.topDepthFt ?? winTopMd)
-                      : winTopMd;
-                    const cShoeMd = Math.max(cTopMd + 20, csg.shoeDepthFt);
-                    const cPts = buildStPts(cTopMd, cShoeMd, 84);
+                    const hw = stCasingHws[idx];
+                    const cTopMd = csg.isLiner ? csg.topDepthFt ?? winTopMd : 0;
+                    const cShoeMd = Math.max(winBotMd + 20, csg.shoeDepthFt);
+                    const cPts = buildContinuousStPts(cTopMd, cShoeMd, 92);
                     if (cPts.length < 2) return null;
                     const cShoePt = cPts[cPts.length - 1];
                     const cColor = `#${csg.colorHex}`;
+                    const cmtThk = Math.min(3.4, Math.max(1.8, (openHw - hw) * 0.72 + 1.4));
+                    const hasParentLap = csg.isLiner && cTopMd < winTopMd;
+                    const tolY = Math.max(TOP_Y + 4, depthToY(cTopMd));
+                    const parentLapBoreHw = hasParentLap ? getParentBoreHwAtDepth(cTopMd) : stWinHw;
+
                     return (
                       <g key={`vert-st-csg-${csg.id}`}>
-                        {/* Cement Sheath */}
-                        <polygon points={ribbonPoly(cPts, -(hw + 3.6), -hw)} fill="url(#cad-cement-hatch)" />
-                        <polygon points={ribbonPoly(cPts, hw, hw + 3.6)} fill="url(#cad-cement-hatch)" />
+                        {/* Cement Sheath (smoothly spans lap annulus and curved ST open-hole annulus) */}
+                        <polygon
+                          points={ribbonPoly(cPts, -(hw + cmtThk), -hw)}
+                          fill="url(#cad-cement-hatch)"
+                        />
+                        <polygon
+                          points={ribbonPoly(cPts, hw, hw + cmtThk)}
+                          fill="url(#cad-cement-hatch)"
+                        />
                         {/* Clean White Interior */}
                         <polygon points={ribbonPoly(cPts, -hw, hw)} fill="#FFFFFF" />
                         {/* Steel Casing / Liner Walls */}
@@ -3168,41 +4509,55 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                           d={offsetPath(cPts, -hw)}
                           fill="none"
                           stroke={cColor}
-                          strokeWidth="2.6"
+                          strokeWidth="2.4"
                           strokeLinecap="round"
                         />
                         <path
                           d={offsetPath(cPts, hw)}
                           fill="none"
                           stroke={cColor}
-                          strokeWidth="2.6"
+                          strokeWidth="2.4"
                           strokeLinecap="round"
                         />
+                        {/* Liner Hanger Double-Wedge Slips at TOL inside Parent Casing */}
+                        {hasParentLap && (
+                          <g>
+                            <polygon
+                              points={`${CX - hw - 0.5},${tolY - 1} ${CX - Math.min(parentLapBoreHw - 1, hw + 6)},${tolY + 3.5} ${CX - hw - 0.5},${tolY + 8}`}
+                              fill={cColor}
+                              stroke="#0F172A"
+                              strokeWidth="0.7"
+                            />
+                            <polygon
+                              points={`${CX + hw + 0.5},${tolY - 1} ${CX + Math.min(parentLapBoreHw - 1, hw + 6)},${tolY + 3.5} ${CX + hw + 0.5},${tolY + 8}`}
+                              fill={cColor}
+                              stroke="#0F172A"
+                              strokeWidth="0.7"
+                            />
+                            <line
+                              x1={CX - hw - 2}
+                              y1={tolY}
+                              x2={CX + hw + 2}
+                              y2={tolY}
+                              stroke={cColor}
+                              strokeWidth="1.8"
+                            />
+                          </g>
+                        )}
                         {/* Tangent-Aligned Solid Shoe Triangles */}
                         <g
                           transform={`translate(${cShoePt.sx.toFixed(1)}, ${cShoePt.sy.toFixed(
                             1
                           )}) rotate(${cShoePt.angleDeg.toFixed(1)})`}
                         >
-                          <polygon points={`${-hw},-9 ${-hw},0 ${-hw - 7},0`} fill={cColor} />
-                          <polygon points={`${hw},-9 ${hw},0 ${hw + 7},0`} fill={cColor} />
+                          <polygon points={`${-hw},-8.5 ${-hw},0 ${-hw - 6.5},0`} fill={cColor} />
+                          <polygon points={`${hw},-8.5 ${hw},0 ${hw + 6.5},0`} fill={cColor} />
                         </g>
-                        {/* Compact ST Casing Shoe Label */}
-                        <text
-                          x={Math.min(444, cShoePt.sx + cShoePt.nx * (hw + 12) + 4)}
-                          y={cShoePt.sy + cShoePt.ny * (hw + 12) + 3}
-                          className="font-mono"
-                          fontSize="7.6"
-                          fontWeight="800"
-                          fill={cColor}
-                        >
-                          {csg.size} {csg.isLiner ? 'Lnr' : 'Csg'} @ {Math.round(cShoeMd).toLocaleString()}&apos;
-                        </text>
                       </g>
                     );
                   })}
 
-                  {/* Sidetrack Curved Perforations (Perpendicular Cones on Both Curved Walls + Zone Badge) */}
+                  {/* Sidetrack Curved Perforations (Perpendicular Cones on Both Curved Walls + Compact Zone Code) */}
                   {stPerfs.map((perf) => {
                     const pal = getPerfStatusPalette(perf.status);
                     const shotCount = Math.max(3, Math.min(8, Math.round(Math.max(15, perf.intervalFt) / 10)));
@@ -3224,7 +4579,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                         {mds.map((m, sIdx) => {
                           const pt = sampleStPtAtMd(m);
                           const pfHw = getStHwAtMd(m);
-                          const jetLen = Math.max(10, Math.min(15, pfHw * 1.1));
+                          const jetLen = Math.max(9, Math.min(13.5, pfHw * 1.0));
                           return (
                             <g
                               key={`${perf.id}-vst-${sIdx}`}
@@ -3233,7 +4588,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                               )}) rotate(${pt.angleDeg.toFixed(1)})`}
                             >
                               <polygon
-                                points={`${-pfHw},-3.2 ${-pfHw - jetLen},0 ${-pfHw},3.2`}
+                                points={`${-pfHw},-3.0 ${-pfHw - jetLen},0 ${-pfHw},3.0`}
                                 fill={
                                   pal.isCemented
                                     ? 'url(#cad-perf-cement-hatch)'
@@ -3246,7 +4601,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                                 strokeDasharray={pal.isProposed ? '2 1' : undefined}
                               />
                               <polygon
-                                points={`${pfHw},-3.2 ${pfHw + jetLen},0 ${pfHw},3.2`}
+                                points={`${pfHw},-3.0 ${pfHw + jetLen},0 ${pfHw},3.0`}
                                 fill={
                                   pal.isCemented
                                     ? 'url(#cad-perf-cement-hatch)'
@@ -3262,11 +4617,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                           );
                         })}
                         <text
-                          x={(midPt.sx + midPt.nx * (midHw + 19)).toFixed(1)}
-                          y={(midPt.sy + midPt.ny * (midHw + 19) + 3.5).toFixed(1)}
+                          x={(midPt.sx - midPt.nx * (midHw + 16)).toFixed(1)}
+                          y={(midPt.sy - midPt.ny * (midHw + 16) + 3).toFixed(1)}
                           textAnchor="middle"
                           className="font-mono"
-                          fontSize="10.5"
+                          fontSize="9.5"
                           fontWeight="800"
                           fill={`#${pal.darkTextHex}`}
                         >
@@ -3276,10 +4631,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     );
                   })}
 
-                  {/* Sidetrack Tangent-Aligned Barriers / Plugs (Metallic Cylinder BP & Curved Cement Plug) */}
+                  {/* Sidetrack Tangent-Aligned Barriers / Plugs (Callouts solved cleanly in liveCallouts) */}
                   {stBarriers.map((bar) => {
                     const barHw = getStHwAtMd(bar.topDepthFt);
-                    const plugHw = Math.max(6.5, barHw - 1.1);
+                    const plugHw = Math.max(4.5, barHw - 1.0);
                     const isSel = hoveredId === bar.id || selectedElement?.id === bar.id;
                     if (bar.kind === 'cement_plug') {
                       const bPts = buildStPts(
@@ -3337,19 +4692,19 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                             <>
                               <rect
                                 x={-plugHw}
-                                y="-8.5"
+                                y="-7"
                                 width={plugHw * 2}
-                                height="17"
-                                rx="1.4"
+                                height="14"
+                                rx="1.2"
                                 fill="url(#cad-bp-metal)"
                                 stroke={isSel ? '#1D4ED8' : '#0F172A'}
-                                strokeWidth={isSel ? 1.8 : 1.2}
+                                strokeWidth={isSel ? 1.8 : 1.15}
                               />
                               <rect
-                                x={-plugHw - 0.5}
-                                y="-8.5"
-                                width={plugHw * 2 + 1}
-                                height="4.8"
+                                x={-plugHw - 0.4}
+                                y="-7"
+                                width={plugHw * 2 + 0.8}
+                                height="4.2"
                                 rx="0.8"
                                 fill="#0F172A"
                               />
@@ -3357,9 +4712,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                           ) : (
                             <rect
                               x={-plugHw}
-                              y="-5"
+                              y="-4.5"
                               width={plugHw * 2}
-                              height="10"
+                              height="9"
                               rx="1"
                               fill="#475569"
                               stroke={isSel ? '#1D4ED8' : '#0F172A'}
@@ -3367,84 +4722,25 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                             />
                           )}
                         </g>
-                        {(() => {
-                          const rawLblX = bpPt.sx + bpPt.nx * (barHw + 10) + 2;
-                          const alignEnd = rawLblX > 350;
-                          const clampedX = alignEnd
-                            ? Math.min(436, Math.max(85, rawLblX))
-                            : Math.min(350, Math.max(30, rawLblX));
-                          return (
-                            <text
-                              x={clampedX}
-                              y={bpPt.sy + bpPt.ny * (barHw + 10) - 4}
-                              textAnchor={alignEnd ? 'end' : 'start'}
-                              className="font-mono"
-                              fontSize="7.8"
-                              fontWeight="800"
-                              fill="#0F172A"
-                            >
-                              {bar.label.slice(0, 18)}
-                            </text>
-                          );
-                        })()}
                       </g>
                     );
                   })}
 
-                  {/* Sleek Metallic Whipstock Deflector Ramp inside Parent Casing */}
-                  {activeSidetrack.method === 'whipstock_window' && (
-                    <polygon
-                      points={`${CX - stWinHw + 2},${whipY + 8} ${CX + stWinHw - 2},${whipY + 8} ${CX - stWinHw + 2},${Math.max(TOP_Y + 4, winTopY - 2)}`}
-                      fill="url(#cad-whip-metal)"
-                      stroke="#0F172A"
-                      strokeWidth="1.0"
-                    />
-                  )}
-                  {activeSidetrack.method === 'section_mill' && (
-                    <rect
-                      x={CX - stWinHw + 1}
-                      y={whipY}
-                      width={(stWinHw - 1) * 2}
-                      height="16"
-                      fill="url(#cad-cement-hatch)"
-                      stroke="#64748B"
-                      strokeWidth="0.8"
-                    />
-                  )}
-
-                  {/* Crisp T.O.W Label right outside Milled Window Cutout */}
-                  <text
-                    x={Math.min(365, exitWallX + 18)}
-                    y={Math.max(TOP_Y + 12, winTopY - 4)}
-                    className="font-mono"
-                    fontSize="8.6"
-                    fontWeight="800"
-                    fill="#0F172A"
-                  >
-                    T.O.W @{Math.round(winTopMd).toLocaleString()}&apos;
-                  </text>
-
-                  {/* ST TD Bar & Label (Rotated to final survey angle) */}
+                  {/* ST TD Datum Bar (Full label cleanly resolved in anti-collision liveCallouts) */}
                   {stTdPt && (
-                    <g>
-                      <g
-                        transform={`translate(${stTdPt.sx.toFixed(1)}, ${stTdPt.sy.toFixed(
-                          1
-                        )}) rotate(${stTdPt.angleDeg.toFixed(1)})`}
-                      >
-                        <line x1={-14} y1="0" x2={14} y2="0" stroke="#0F172A" strokeWidth="2.4" />
-                      </g>
-                      <text
-                        x={Math.min(395, Math.max(60, stTdPt.sx + 6))}
-                        y={Math.min(bottomY - 2, stTdPt.sy + 14)}
-                        textAnchor="middle"
-                        className="font-mono"
-                        fontSize="7.6"
-                        fontWeight="800"
-                        fill="#0F766E"
-                      >
-                        {stLabel} TD {Math.round(stTdMd).toLocaleString()}&apos;
-                      </text>
+                    <g
+                      transform={`translate(${stTdPt.sx.toFixed(1)}, ${stTdPt.sy.toFixed(
+                        1
+                      )}) rotate(${stTdPt.angleDeg.toFixed(1)})`}
+                    >
+                      <line
+                        x1={-(openHw + 5)}
+                        y1="0"
+                        x2={openHw + 5}
+                        y2="0"
+                        stroke="#0F766E"
+                        strokeWidth="2.4"
+                      />
                     </g>
                   )}
                 </g>
@@ -3456,10 +4752,14 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             {/* Drawn BEFORE all tools so PSN, Crossovers, Nipples, SSD, SSSV, */}
             {/* Packers & Pumps ALWAYS sit crisply in the FOREGROUND!          */}
             {/* ============================================================== */}
-            {/* SSSV HYDRAULIC CONTROL LINE (Contours cleanly along tubing OD) */}
+            {/* SSSV HYDRAULIC CONTROL LINE (Contours cleanly along tubing OD; clips at window if routed to ST) */}
             {sssvRow && (() => {
               const sssvL = stringLayout.get(sssvRow.id);
-              const endY = sssvL ? sssvL.visMidY : depthToY(sssvRow.topDepthFt);
+              const rawEndY = sssvL ? sssvL.visMidY : depthToY(sssvRow.topDepthFt);
+              const endY =
+                routeCompletionToSt && stGeom && sssvRow.topDepthFt >= stGeom.winTopMd
+                  ? Math.min(rawEndY, stGeom.winTopY)
+                  : rawEndY;
               const pts: string[] = [];
               let lastX = CX - 11.5;
               for (const row of computed.tubing) {
@@ -3487,20 +4787,23 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               );
             })()}
 
-            {/* ESP ARMORED POWER CABLE (Contours smoothly along tapered 3-1/2" -> 2-7/8" strings!) */}
+            {/* ESP ARMORED POWER CABLE (Contours smoothly along tapered 3-1/2" -> 2-7/8" strings; clips at window if routed to ST) */}
             {computed.espRow && (() => {
               const espL = stringLayout.get(computed.espRow.id);
               const espTopY = espL ? espL.visTopY : depthToY(computed.espRow.topDepthFt);
               const espH = espL ? espL.visH : Math.max(54, depthToY(computed.espRow.bottomDepthFt) - espTopY);
-              const targetY = espTopY + espH * 0.42;
+              const rawTargetY = espTopY + espH * 0.42;
+              const espInSt = Boolean(routeCompletionToSt && stGeom && computed.espRow.topDepthFt >= stGeom.winTopMd);
+              const targetY = espInSt && stGeom ? Math.min(rawTargetY, stGeom.winTopY) : rawTargetY;
               const pts: string[] = [];
               let lastX = CX + 11.5;
               for (const row of computed.tubing) {
                 if (row.kind === 'datum' || row.kind === 'hanger') continue;
                 const l = stringLayout.get(row.id);
                 if (!l) continue;
+                if (l.visTopY >= targetY) break;
                 const rowBoreHw = l.boreHw ?? getBoreHwAtDepth((row.topDepthFt + row.bottomDepthFt) / 2);
-                if (row.id === computed.espRow.id) {
+                if (row.id === computed.espRow.id && !espInSt) {
                   const espCableX = CX + Math.min(rowBoreHw - 2.5, Math.max(l.toolHw + 1.5, lastX - CX));
                   pts.push(`${espCableX.toFixed(1)},${espTopY.toFixed(1)}`);
                   pts.push(`${espCableX.toFixed(1)},${targetY.toFixed(1)}`);
@@ -3513,7 +4816,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   pts.push(`${lastX.toFixed(1)},${l.visTopY.toFixed(1)}`);
                   pts.push(`${cxLine.toFixed(1)},${l.visTopY.toFixed(1)}`);
                 }
-                pts.push(`${cxLine.toFixed(1)},${l.visBotY.toFixed(1)}`);
+                pts.push(`${cxLine.toFixed(1)},${Math.min(targetY, l.visBotY).toFixed(1)}`);
                 lastX = cxLine;
               }
               if (pts.length < 2) pts.push(`${lastX.toFixed(1)},${TOP_Y}`, `${lastX.toFixed(1)},${targetY.toFixed(1)}`);
@@ -3543,9 +4846,17 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               ) {
                 return null;
               }
+              // When completion routes into Sidetrack, any pipe strictly below Top of Window renders inside ST-1 below!
+              if (routeCompletionToSt && stGeom && row.topDepthFt >= stGeom.winTopMd - 0.5) {
+                return null;
+              }
               const l = stringLayout.get(row.id);
               const y1 = l ? l.visTopY : depthToY(row.topDepthFt);
-              const h = l ? l.visH : Math.max(12, depthToY(row.bottomDepthFt) - y1);
+              const rawH = l ? l.visH : Math.max(12, depthToY(row.bottomDepthFt) - y1);
+              const h =
+                routeCompletionToSt && stGeom && row.bottomDepthFt > stGeom.winTopMd
+                  ? Math.max(2, Math.min(y1 + rawH, stGeom.winTopY) - y1)
+                  : rawH;
               const cy = y1 + h / 2;
               const pHw = l ? l.pipeHw : 7.5;
               const tHw = l ? l.toolHw : 9.5;
@@ -3740,7 +5051,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               const srpRows = computed.tubing.filter((t) => t.kind === 'srp');
               const deepestSrp = srpRows[srpRows.length - 1] ?? computed.srpRow;
               const srpL = stringLayout.get(deepestSrp.id);
-              const endY = srpL ? srpL.visTopY + 6 : depthToY(deepestSrp.topDepthFt) + 6;
+              const rawEndY = srpL ? srpL.visTopY + 6 : depthToY(deepestSrp.topDepthFt) + 6;
+              const endY =
+                routeCompletionToSt && stGeom && deepestSrp.topDepthFt >= stGeom.winTopMd
+                  ? Math.min(rawEndY, stGeom.winTopY)
+                  : rawEndY;
               return (
                 <g>
                   <line x1={CX} y1={TOP_Y - 12} x2={CX} y2={endY} stroke="#4C1D95" strokeWidth="2.4" />
@@ -3750,7 +5065,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             })()}
             {computed.pcpRow && (() => {
               const pcpL = stringLayout.get(computed.pcpRow.id);
-              const endY = pcpL ? pcpL.visTopY : depthToY(computed.pcpRow.topDepthFt);
+              const rawEndY = pcpL ? pcpL.visTopY : depthToY(computed.pcpRow.topDepthFt);
+              const endY =
+                routeCompletionToSt && stGeom && computed.pcpRow.topDepthFt >= stGeom.winTopMd
+                  ? Math.min(rawEndY, stGeom.winTopY)
+                  : rawEndY;
               return (
                 <line
                   x1={CX}
@@ -3773,9 +5092,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               const scaledPumpH = Math.max(15, Math.min(28, rawScaledH * 2.2 + 12));
               const isTopHd = psnSrp.seatMode === 'top_hold_down';
               const rodStartY = TOP_Y - 12;
-              const rodEndY = isTopHd
+              const rawRodEndY = isTopHd
                 ? psnL.visBotY + 2
                 : Math.max(TOP_Y + 18, psnL.visTopY - scaledPumpH + 2);
+              const rodEndY =
+                routeCompletionToSt && stGeom && psnSrp.targetPsn.topDepthFt >= stGeom.winTopMd
+                  ? Math.min(rawRodEndY, stGeom.winTopY)
+                  : rawRodEndY;
 
               // Subtle API 11B sucker rod couplings along the interior tubing bore
               const couplingYs: number[] = [];
@@ -3817,6 +5140,15 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 row.kind === 'blast_joint' ||
                 row.kind === 'perf_sub' ||
                 row.kind === 'mud_anchor'
+              ) {
+                return null;
+              }
+              // When completion routes into Sidetrack, any downhole tool below Top of Window renders inside ST-1 below!
+              if (
+                routeCompletionToSt &&
+                stGeom &&
+                row.kind !== 'hanger' &&
+                (row.topDepthFt + row.bottomDepthFt) / 2 >= stGeom.winTopMd - 0.5
               ) {
                 return null;
               }
@@ -4571,6 +5903,20 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             {/* PUMP-SPECS-DRIVEN SCALED SRP INSERT PUMP HUNG/SEATED AT TARGET PSN (Rod String sits behind Pass 2 tools!) */}
             {computed.pumpSpecsSrp && !computed.srpRow && (() => {
               const psnSrp = computed.pumpSpecsSrp;
+              if (routeCompletionToSt && stGeom && psnSrp.targetPsn.topDepthFt >= stGeom.winTopMd) {
+                return (
+                  <rect
+                    x={CX - 3.6}
+                    y={TOP_Y - 17}
+                    width="7.2"
+                    height="4.5"
+                    rx="1"
+                    fill="#5B21B6"
+                    stroke="#0F172A"
+                    strokeWidth="0.8"
+                  />
+                );
+              }
               const psnL = stringLayout.get(psnSrp.targetPsn.id);
               if (!psnL) return null;
               const rawScaledH = Math.abs(
@@ -4682,9 +6028,230 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               );
             })()}
 
-            {/* PERFORATION JETS (Parent Hole — ST perforations render on Sidetrack branch above) */}
+            {/* ============================================================== */}
+            {/* SIDETRACK COMPLETION ROUTING (VERTICAL VIEW)                   */}
+            {/* Smoothly routes Tubing, Cables, Rods, Packers & Pumps through  */}
+            {/* the milled window into ST-1 when completionBranch='sidetrack'  */}
+            {/* ============================================================== */}
+            {routeCompletionToSt && stGeom && computed.eotFt > stGeom.winTopMd && (() => {
+              const {
+                winTopMd,
+                getStHwAtMd,
+                buildContinuousStPts,
+                buildStPts,
+                sampleStPtAtMd,
+                offsetPath,
+                ribbonPoly,
+              } = stGeom;
+              const stPipeHw = (odIn: number, md: number) => {
+                const boreHw = getStHwAtMd(md);
+                return Math.min(Math.max(2.2, boreHw - 2.0), Math.max(2.1, pipeHalfWidthSvg(odIn, 30) * 0.54));
+              };
+              const stToolHw = (odIn: number, kind: TubingComponentKind, md: number) => {
+                const boreHw = getStHwAtMd(md);
+                return Math.min(Math.max(3.6, boreHw - 1.2), Math.max(3.6, toolHalfWidthSvg(odIn, kind, 30) * 0.58));
+              };
+
+              const pipeRowsInSt = computed.tubing.filter(
+                (r) =>
+                  (r.kind === 'tubing' ||
+                    r.kind === 'pup_joint' ||
+                    r.kind === 'flow_coupling' ||
+                    r.kind === 'blast_joint' ||
+                    r.kind === 'expansion_joint' ||
+                    r.kind === 'perf_sub' ||
+                    r.kind === 'mud_anchor') &&
+                  r.bottomDepthFt > winTopMd + 0.5
+              );
+
+              const toolRowsInSt = computed.tubing.filter(
+                (r) =>
+                  r.kind !== 'datum' &&
+                  r.kind !== 'hanger' &&
+                  r.kind !== 'tubing' &&
+                  r.kind !== 'pup_joint' &&
+                  r.kind !== 'flow_coupling' &&
+                  r.kind !== 'blast_joint' &&
+                  r.kind !== 'expansion_joint' &&
+                  r.kind !== 'perf_sub' &&
+                  r.kind !== 'mud_anchor' &&
+                  (r.topDepthFt + r.bottomDepthFt) / 2 >= winTopMd - 0.5
+              );
+
+              const rodEndMd = computed.srpRow
+                ? computed.srpRow.topDepthFt
+                : computed.pumpSpecsSrp
+                ? computed.pumpSpecsSrp.targetPsn.topDepthFt
+                : computed.pcpRow
+                ? computed.pcpRow.topDepthFt
+                : 0;
+
+              return (
+                <g>
+                  {/* Curved ST Pipe Segments */}
+                  {pipeRowsInSt.map((row) => {
+                    const segStart = Math.max(row.topDepthFt, winTopMd - 35);
+                    const segPts =
+                      row.topDepthFt < winTopMd
+                        ? buildContinuousStPts(segStart, row.bottomDepthFt, 56)
+                        : buildStPts(row.topDepthFt, Math.max(row.topDepthFt + 12, row.bottomDepthFt), 40);
+                    if (segPts.length < 2) return null;
+                    const midMd = (Math.max(winTopMd, row.topDepthFt) + row.bottomDepthFt) / 2;
+                    const pHw = stPipeHw(getComponentOdInches(row), midMd);
+                    const isSel = hoveredId === row.id || selectedElement?.id === row.id;
+                    const fillCol =
+                      row.kind === 'mud_anchor'
+                        ? '#FEF3C7'
+                        : row.kind === 'blast_joint'
+                        ? '#CBD5E1'
+                        : isSel
+                        ? '#BAE6FD'
+                        : '#E0F2FE';
+                    const strokeCol = isSel ? '#1D4ED8' : `#${row.colorHex}`;
+                    return (
+                      <g
+                        key={`vert-st-tbg-${row.id}`}
+                        className="cursor-pointer"
+                        onMouseEnter={() => setHoveredId(row.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                        onClick={() => handleSelectSketchElement('tubing', row.id)}
+                      >
+                        <polygon points={ribbonPoly(segPts, -pHw, pHw)} fill={fillCol} />
+                        <path d={offsetPath(segPts, -pHw)} fill="none" stroke={strokeCol} strokeWidth={isSel ? 2 : 1.25} />
+                        <path d={offsetPath(segPts, pHw)} fill="none" stroke={strokeCol} strokeWidth={isSel ? 2 : 1.25} />
+                      </g>
+                    );
+                  })}
+
+                  {/* Curved ESP Cable Continuation into ST-1 */}
+                  {computed.espRow && computed.espRow.topDepthFt > winTopMd && (() => {
+                    const cPts = buildContinuousStPts(Math.max(0, winTopMd - 30), computed.espRow.topDepthFt, 44);
+                    if (cPts.length < 2) return null;
+                    const cOff = Math.min(getStHwAtMd(computed.espRow.topDepthFt) - 1.5, 5.2);
+                    return (
+                      <path
+                        d={offsetPath(cPts, cOff)}
+                        fill="none"
+                        stroke="#C2410C"
+                        strokeWidth="1.5"
+                      />
+                    );
+                  })()}
+
+                  {/* Curved SSSV Control Line Continuation into ST-1 */}
+                  {sssvRow && sssvRow.topDepthFt > winTopMd && (() => {
+                    const clPts = buildContinuousStPts(Math.max(0, winTopMd - 30), sssvRow.topDepthFt, 40);
+                    if (clPts.length < 2) return null;
+                    const cOff = Math.min(getStHwAtMd(sssvRow.topDepthFt) - 1.5, 5.2);
+                    return (
+                      <path
+                        d={offsetPath(clPts, -cOff)}
+                        fill="none"
+                        stroke="#DC2626"
+                        strokeWidth="1.2"
+                        strokeDasharray="3 2"
+                      />
+                    );
+                  })()}
+
+                  {/* Curved Sucker Rod / PCP Drive Rod Continuation into ST-1 */}
+                  {rodEndMd > winTopMd && (() => {
+                    const rPts = buildContinuousStPts(Math.max(0, winTopMd - 30), rodEndMd, 44);
+                    if (rPts.length < 2) return null;
+                    return (
+                      <path
+                        d={offsetPath(rPts, 0)}
+                        fill="none"
+                        stroke={computed.pcpRow ? '#0F766E' : '#4C1D95'}
+                        strokeWidth="1.9"
+                      />
+                    );
+                  })()}
+
+                  {/* Curved Tangent-Aligned ST Downhole Tools, Packers & Pumps */}
+                  {toolRowsInSt.map((row) => {
+                    const midMd = (row.topDepthFt + row.bottomDepthFt) / 2;
+                    const pt = sampleStPtAtMd(midMd);
+                    const boreHw = getStHwAtMd(midMd);
+                    const tHw = stToolHw(getComponentOdInches(row), row.kind, midMd);
+                    const isSel = hoveredId === row.id || selectedElement?.id === row.id;
+                    const color = `#${row.colorHex}`;
+                    return (
+                      <g
+                        key={`vert-st-tool-${row.id}`}
+                        className="cursor-pointer"
+                        transform={`translate(${pt.sx.toFixed(1)}, ${pt.sy.toFixed(1)}) rotate(${pt.angleDeg.toFixed(1)})`}
+                        onMouseEnter={() => setHoveredId(row.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                        onClick={() => handleSelectSketchElement('tubing', row.id)}
+                      >
+                        {row.kind === 'packer' || row.kind === 'tac' ? (
+                          <>
+                            <rect
+                              x={-(boreHw - 0.8)}
+                              y="-6.5"
+                              width={(boreHw - 0.8) * 2}
+                              height="13"
+                              rx="1.2"
+                              fill={color}
+                              stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                              strokeWidth={isSel ? 1.6 : 1}
+                            />
+                            <line x1={-(boreHw - 0.8)} y1="-6.5" x2={boreHw - 0.8} y2="6.5" stroke="#FFFFFF" strokeWidth="0.9" />
+                            <line x1={boreHw - 0.8} y1="-6.5" x2={-(boreHw - 0.8)} y2="6.5" stroke="#FFFFFF" strokeWidth="0.9" />
+                          </>
+                        ) : row.kind === 'esp' ? (
+                          <>
+                            <rect x={-tHw} y="-14" width={tHw * 2} height="28" rx="1.6" fill="#2563EB" stroke={isSel ? '#1D4ED8' : '#0F172A'} strokeWidth="1" />
+                            <text x="0" y="2" textAnchor="middle" fontSize="5.2" fontWeight="800" fill="#FFFFFF">ESP</text>
+                          </>
+                        ) : row.kind === 'srp' || row.kind === 'pcp' ? (
+                          <>
+                            <rect
+                              x={-tHw}
+                              y="-11"
+                              width={tHw * 2}
+                              height="22"
+                              rx="1.5"
+                              fill={row.kind === 'srp' ? '#7C3AED' : '#0D9488'}
+                              stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                              strokeWidth="1"
+                            />
+                            <text x="0" y="2" textAnchor="middle" fontSize="5" fontWeight="800" fill="#FFFFFF">
+                              {row.kind.toUpperCase()}
+                            </text>
+                          </>
+                        ) : row.kind === 'psn' ? (
+                          <>
+                            <rect x={-tHw} y="-5.5" width={tHw * 2} height="11" rx="1.4" fill="#FDE68A" stroke="#B45309" strokeWidth="1.2" />
+                            <text x="0" y="2" textAnchor="middle" fontSize="5" fontWeight="800" fill="#78350F">PSN</text>
+                          </>
+                        ) : (
+                          <rect
+                            x={-tHw}
+                            y="-5.5"
+                            width={tHw * 2}
+                            height="11"
+                            rx="1.4"
+                            fill={color}
+                            stroke={isSel ? '#1D4ED8' : '#0F172A'}
+                            strokeWidth="1"
+                          />
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
+
+            {/* PERFORATION JETS (Active vertical centerline: includes ST-1 perfs in Active-Straight ST mode!) */}
             {computed.perforations
-              .filter((perf) => !isItemOnSidetrack(perf.branch, activeSidetrack))
+              .filter((perf) =>
+                isActiveStraightSt && stGeom
+                  ? isItemOnSidetrack(perf.branch, activeSidetrack) || perf.fromFt < stGeom.winTopMd - 0.5
+                  : !isItemOnSidetrack(perf.branch, activeSidetrack)
+              )
               .map((perf) => {
               const pal = getPerfStatusPalette(perf.status);
               const y1 = depthToY(perf.fromFt);
@@ -4771,9 +6338,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               );
             })}
 
-            {/* ONE clean sequential Zone Badge (A, B, C, D, E) per contiguous parent-hole zone group on the left */}
+            {/* ONE clean sequential Zone Badge (A, B, C, D, E) per contiguous active zone group on the left */}
             {buildPerfDisplayGroups(
-              computed.perforations.filter((p) => !isItemOnSidetrack(p.branch, activeSidetrack)),
+              computed.perforations.filter((p) =>
+                isActiveStraightSt && stGeom
+                  ? isItemOnSidetrack(p.branch, activeSidetrack) || p.fromFt < stGeom.winTopMd - 0.5
+                  : !isItemOnSidetrack(p.branch, activeSidetrack)
+              ),
               computed.barriers
             ).zoneGroups.map((zg) => {
               const firstP = zg.items[0];
@@ -4799,9 +6370,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               );
             })}
 
-            {/* DOWNHOLE BARRIERS & PLUGS (Parent Hole — ST barriers render on Sidetrack branch above) */}
+            {/* DOWNHOLE BARRIERS & PLUGS (Active centerline: ST-1 barriers + above-window parent barriers in Active-Straight ST mode!) */}
             {computed.barriers
-              .filter((bar) => !isItemOnSidetrack(bar.branch, activeSidetrack))
+              .filter((bar) =>
+                isActiveStraightSt && stGeom
+                  ? isItemOnSidetrack(bar.branch, activeSidetrack) || bar.topDepthFt < stGeom.winTopMd - 1
+                  : !isItemOnSidetrack(bar.branch, activeSidetrack)
+              )
               .map((bar) => {
               const y1 = depthToY(bar.topDepthFt);
               const y2 = depthToY(bar.bottomDepthFt);
@@ -4810,16 +6385,21 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               const barHw = getBoreHwAtDepth(bar.topDepthFt);
 
               if (bar.kind === 'cement_plug') {
+                const effTopFt =
+                  stGeom && bar.topDepthFt >= stGeom.winTopMd - 1
+                    ? Math.max(bar.topDepthFt, stGeom.whipBaseMdFt)
+                    : bar.topDepthFt;
+                const effY1 = depthToY(effTopFt);
                 const effBotFt =
-                  bar.bottomDepthFt > bar.topDepthFt
+                  bar.bottomDepthFt > effTopFt
                     ? bar.bottomDepthFt
-                    : Math.max(bar.topDepthFt + 100, sortedCasings[sortedCasings.length - 1]?.shoeDepthFt ?? bar.topDepthFt + 100);
-                const effY2 = Math.max(y1 + 16, depthToY(effBotFt));
+                    : Math.max(effTopFt + 100, sortedCasings[sortedCasings.length - 1]?.shoeDepthFt ?? effTopFt + 100);
+                const effY2 = Math.max(effY1 + 16, depthToY(effBotFt));
                 const resolvedBotFt =
-                  bar.bottomDepthFt > bar.topDepthFt
+                  bar.bottomDepthFt > effTopFt
                     ? bar.bottomDepthFt
-                    : bar.topDepthFt + ((effY2 - y1) / Math.max(1, plotH)) * maxDepthFt;
-                const polyPts = buildSteppedPlugPolygon(bar.topDepthFt, resolvedBotFt, 1.5);
+                    : effTopFt + ((effY2 - effY1) / Math.max(1, plotH)) * maxDepthFt;
+                const polyPts = buildSteppedPlugPolygon(effTopFt, resolvedBotFt, 1.5);
                 return (
                   <g
                     key={bar.id}
@@ -4948,6 +6528,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             {/* OPEN HOLE SECTIONS — Organic Jagged Rock Walls, Step-Down Shoulders, TD Cap & Clickable Labels */}
             {openHoleGeoms.map((ohg, ohIdx) => {
               if (ohg.span <= 4) return null;
+              if (isActiveStraightSt && stGeom && ohg.oh.topDepthFt >= stGeom.winTopMd - 0.5) return null;
               const oh = ohg.oh;
               const isOnlyOh = openHoleGeoms.length === 1;
               const calloutId = isOnlyOh ? 'open-hole' : `open-hole-${oh.id}`;
@@ -5038,34 +6619,99 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       strokeWidth="2.5"
                     />
                   )}
-                  {labelSpan >= 24 && (
-                    <>
-                      <text
-                        x={CX}
-                        y={ohSub && labelSpan >= 40 ? labelMidY - 2 : labelMidY + 3}
-                        textAnchor="middle"
-                        className="font-mono"
-                        fontSize={ohg.ohHw < 24 ? '9.2' : '10.5'}
-                        fontWeight="800"
-                        fill="#1E293B"
-                      >
-                        {ohTitle}
-                      </text>
-                      {ohSub && labelSpan >= 40 && (
+                  {labelSpan >= 24 && (() => {
+                    const isNarrowOh = ohg.ohHw < 22;
+                    const titleFontSize = ohg.ohHw >= 34 ? 10.5 : ohg.ohHw >= 26 ? 9 : 7.8;
+                    const subFontSize = ohg.ohHw >= 34 ? 9.4 : ohg.ohHw >= 26 ? 8.2 : 7.2;
+                    const showSub = Boolean(ohSub && labelSpan >= 40);
+                    const haloStyle = { paintOrder: 'stroke' as const };
+                    if (isNarrowOh) {
+                      const wallRightX = CX + ohg.ohHw + 3.5;
+                      const tickEndX = wallRightX + 6;
+                      const textX = tickEndX + 2.5;
+                      return (
+                        <g>
+                          <line
+                            x1={wallRightX}
+                            y1={labelMidY}
+                            x2={tickEndX}
+                            y2={labelMidY}
+                            stroke="#475569"
+                            strokeWidth="1"
+                          />
+                          <circle cx={wallRightX} cy={labelMidY} r="1.3" fill="#475569" />
+                          <text
+                            x={textX}
+                            y={showSub ? labelMidY - 1.5 : labelMidY + 3}
+                            textAnchor="start"
+                            className="font-mono"
+                            fontSize={titleFontSize}
+                            fontWeight="800"
+                            fill="#1E293B"
+                            stroke="#FFFFFF"
+                            strokeWidth="3"
+                            strokeLinejoin="round"
+                            style={haloStyle}
+                          >
+                            {ohTitle}
+                          </text>
+                          {showSub && (
+                            <text
+                              x={textX}
+                              y={labelMidY + 9}
+                              textAnchor="start"
+                              className="font-mono"
+                              fontSize={subFontSize}
+                              fontWeight="700"
+                              fill="#334155"
+                              stroke="#FFFFFF"
+                              strokeWidth="3"
+                              strokeLinejoin="round"
+                              style={haloStyle}
+                            >
+                              {ohSub}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    }
+                    return (
+                      <>
                         <text
                           x={CX}
-                          y={labelMidY + 11}
+                          y={showSub ? labelMidY - 2 : labelMidY + 3}
                           textAnchor="middle"
                           className="font-mono"
-                          fontSize={ohg.ohHw < 24 ? '8.5' : '9.6'}
-                          fontWeight="700"
-                          fill="#334155"
+                          fontSize={titleFontSize}
+                          fontWeight="800"
+                          fill="#1E293B"
+                          stroke="#FFFFFF"
+                          strokeWidth="3"
+                          strokeLinejoin="round"
+                          style={haloStyle}
                         >
-                          {ohSub}
+                          {ohTitle}
                         </text>
-                      )}
-                    </>
-                  )}
+                        {showSub && (
+                          <text
+                            x={CX}
+                            y={labelMidY + 11}
+                            textAnchor="middle"
+                            className="font-mono"
+                            fontSize={subFontSize}
+                            fontWeight="700"
+                            fill="#334155"
+                            stroke="#FFFFFF"
+                            strokeWidth="3"
+                            strokeLinejoin="round"
+                            style={haloStyle}
+                          >
+                            {ohSub}
+                          </text>
+                        )}
+                      </>
+                    );
+                  })()}
                 </g>
               );
             })}
@@ -5074,9 +6720,17 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             {liveCallouts.map((c) => {
               const active = hoveredId === c.hoverKey || editingCallout?.id === c.id;
               const color = `#${c.colorHex}`;
-              const elbowX = 224;
-              const labelX = 236;
-              const displayTitle = c.title.length > 31 ? `${c.title.slice(0, 30)}…` : c.title;
+              // Active-Straight ST shifts centerline to CX = 188 -> callouts sit cleanly in x = 264..439!
+              // Dual-Branch ST curves right -> callouts sit cleanly in x = 288..452!
+              // Transparent non-active fill + crisp white text halo guarantees NO opaque box ever covers a wellbore wall!
+              const hasSt = Boolean(activeSidetrack && stGeom);
+              const elbowX = isActiveStraightSt ? 254 : hasSt ? 280 : 224;
+              const labelX = isActiveStraightSt ? 262 : hasSt ? 288 : 236;
+              const boxWidth = isActiveStraightSt ? 176 : hasSt ? 164 : 203;
+              const maxTitleLen = isActiveStraightSt ? 28 : hasSt ? 26 : 31;
+              const maxSubLen = isActiveStraightSt ? 35 : hasSt ? 32 : 40;
+              const displayTitle =
+                c.title.length > maxTitleLen ? `${c.title.slice(0, maxTitleLen - 1)}…` : c.title;
               const subLines = c.renderSubLines ?? [c.sub];
               const lineStep = 10.5;
               const boxH = 19.5 + subLines.length * lineStep;
@@ -5106,45 +6760,70 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   <title>Click to edit label text directly</title>
                   {anchors.map((an, aIdx) => {
                     const anColor = `#${an.colorHex}`;
+                    const midElbowX = Math.min(labelX - 7, Math.max(elbowX, an.xFrom + 4));
                     return (
                       <g key={aIdx}>
                         <polyline
-                          points={`${an.xFrom},${an.trueY} ${elbowX},${an.trueY} ${labelX - 7},${c.labelY} ${labelX - 2},${c.labelY}`}
+                          points={`${an.xFrom},${an.trueY} ${midElbowX},${an.trueY} ${labelX - 6},${c.labelY} ${labelX - 2},${c.labelY}`}
                           fill="none"
                           stroke={anColor}
-                          strokeWidth={active ? 2.3 : 1.4}
-                          strokeOpacity={active ? 1 : 0.88}
+                          strokeWidth={active ? 2.3 : 1.35}
+                          strokeOpacity={active ? 1 : 0.85}
                         />
-                        <circle cx={an.xFrom} cy={an.trueY} r={active ? 3.8 : 2.6} fill={anColor} />
+                        <circle cx={an.xFrom} cy={an.trueY} r={active ? 3.8 : 2.5} fill={anColor} />
                       </g>
                     );
                   })}
                   <rect
                     x={labelX - 2}
                     y={c.labelY - 14.5}
-                    width="203"
+                    width={boxWidth}
                     height={boxH}
                     rx="2"
-                    fill={editingCallout?.id === c.id ? '#DBEAFE' : active ? '#EFF6FF' : '#FFFFFF'}
-                    fillOpacity={active ? 0.98 : 0.92}
+                    fill={
+                      editingCallout?.id === c.id
+                        ? '#DBEAFE'
+                        : active
+                        ? '#EFF6FF'
+                        : hasSt
+                        ? 'transparent'
+                        : '#FFFFFF'
+                    }
+                    fillOpacity={active ? 0.98 : hasSt ? 0 : 0.92}
                     stroke={editingCallout?.id === c.id ? '#2563EB' : active ? color : c.hasOverride ? '#94A3B8' : 'transparent'}
                     strokeDasharray={c.hasOverride && !active ? '2 2' : undefined}
                     strokeWidth={editingCallout?.id === c.id ? 1.5 : 1}
                   />
-                  <text x={labelX + 2} y={c.labelY - 1.5} className="font-sans" fontSize="10.8" fontWeight="800" fill={color}>
+                  <text
+                    x={labelX + 2}
+                    y={c.labelY - 1.5}
+                    className="font-sans"
+                    fontSize={hasSt ? '10.0' : '10.8'}
+                    fontWeight="800"
+                    fill={color}
+                    stroke={hasSt && !active ? '#FFFFFF' : undefined}
+                    strokeWidth={hasSt && !active ? '2.6' : undefined}
+                    strokeLinejoin="round"
+                    style={hasSt && !active ? { paintOrder: 'stroke' } : undefined}
+                  >
                     {displayTitle}
                   </text>
                   {subLines.map((line, lIdx) => {
-                    const displayLine = line.length > 40 ? `${line.slice(0, 39)}…` : line;
+                    const displayLine =
+                      line.length > maxSubLen ? `${line.slice(0, maxSubLen - 1)}…` : line;
                     return (
                       <text
                         key={lIdx}
                         x={labelX + 2}
                         y={c.labelY + 11.5 + lIdx * lineStep}
                         className="font-mono"
-                        fontSize="8.4"
+                        fontSize={hasSt ? '8.0' : '8.4'}
                         fontWeight="700"
                         fill="#1E293B"
+                        stroke={hasSt && !active ? '#FFFFFF' : undefined}
+                        strokeWidth={hasSt && !active ? '2.2' : undefined}
+                        strokeLinejoin="round"
+                        style={hasSt && !active ? { paintOrder: 'stroke' } : undefined}
                       >
                         {displayLine}
                       </text>

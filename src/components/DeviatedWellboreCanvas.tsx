@@ -3,6 +3,7 @@ import { Compass, Download, Maximize2, Ruler } from 'lucide-react';
 import {
   ComputedCompletionModel,
   getPerfStatusPalette,
+  isCompletionOnSidetrack,
   isItemOnSidetrack,
 } from '../types/completionState';
 import {
@@ -14,9 +15,11 @@ import {
 } from '../utils/directionalSurvey';
 import {
   computeOpenHoleHalfWidth,
+  computeStandaloneBoreHalfWidthSvg,
   getCasingRunInfo,
   getComponentOdInches,
   getWellboreHalfWidthAtDepth,
+  parseFractionInches,
   pipeHalfWidthSvg,
   toolHalfWidthSvg,
 } from '../utils/wellboreGeometry';
@@ -298,8 +301,15 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
 
   // Casing half-widths (px) outermost -> innermost
   const casingCount = sortedCasings.length;
-  const casingHalfWidths = sortedCasings.map((_, idx) => {
-    if (casingCount <= 1) return 15;
+  const casingHalfWidths = sortedCasings.map((csg, idx) => {
+    if (casingCount <= 1) {
+      const odIn = parseFractionInches(csg.size);
+      if (odIn > 0) {
+        const svgHw = Math.max(20, Math.min(50, computeStandaloneBoreHalfWidthSvg(odIn)));
+        return Number((svgHw * 0.5).toFixed(1));
+      }
+      return 15;
+    }
     const maxW = 28;
     const minW = 14;
     return maxW - (idx / (casingCount - 1)) * (maxW - minW);
@@ -322,6 +332,143 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
   const sssvRow = computed.tubing.find((t) => t.kind === 'sssv') ?? null;
   const hangerRow = computed.tubing.find((t) => t.kind === 'hanger') ?? null;
   const tubingTopMd = hangerRow ? hangerRow.bottomDepthFt : computed.header.rkbFt;
+
+  // Shared deviated Sidetrack geometry model (proportional diameters, sorted casings, whipstock base clearance)
+  const devStGeom = useMemo(() => {
+    if (!sidetrack || !activeStTraj) return null;
+    const winTopMd = sidetrack.topOfWindowMdFt;
+    const winBotMd = Math.max(
+      winTopMd + 14,
+      sidetrack.bottomOfWindowMdFt ?? winTopMd + 20
+    );
+    const whipMd = Math.max(winBotMd, sidetrack.whipstockDepthFt ?? winBotMd + 8);
+    // Screen-scale-aware minimum MD clearance so whipstock + anchor foot (or KOP cement plug)
+    // and any parent isolation BP strictly below it NEVER overlap on shallow or deep deviated wells
+    const pxPerFt = plotH / Math.max(500, tvdMax);
+    const whipVisualClearMd = Math.ceil(28 / Math.max(0.025, pxPerFt));
+    const bpVisualGapMd = Math.ceil(20 / Math.max(0.025, pxPerFt));
+    const minVisualKickSpanMd = Math.max(38, whipVisualClearMd, (maxMd - winTopMd) * 0.038);
+    const whipBaseMd = Math.min(maxMd - 10, Math.max(whipMd + 12, winTopMd + minVisualKickSpanMd));
+    const minParentBarrierMd = Math.min(
+      maxMd - 5,
+      whipBaseMd + Math.max(24, bpVisualGapMd, (maxMd - winTopMd) * 0.028)
+    );
+
+    const coveringParent = sortedCasings
+      .map((c) => ({
+        csg: c,
+        run: getCasingRunInfo(c),
+        odIn: parseFractionInches(c.size),
+      }))
+      .filter((x) => winTopMd >= x.run.topDepthFt - 0.5 && winTopMd <= x.csg.shoeDepthFt + 0.5)
+      .sort((a, b) => (a.odIn || 99) - (b.odIn || 99))[0];
+    const fallbackParent = sortedCasings[sortedCasings.length - 1];
+    const parentCsgOdIn =
+      (coveringParent?.odIn && coveringParent.odIn > 0
+        ? coveringParent.odIn
+        : parseFractionInches(fallbackParent?.size)) || 7;
+
+    const winHw = getDevBoreHwAtMd(winTopMd);
+    const stOhDiaIn =
+      parseFractionInches(sidetrack.openHoleSizeIn) || Math.max(3.75, parentCsgOdIn * 0.84);
+    const stOpenHw = Math.max(
+      5.8,
+      Math.min(winHw - 2.0, winHw * (stOhDiaIn / parentCsgOdIn))
+    );
+
+    // Sort ST casings by largest OD first, then shallower shoe first so concentric strings never invert
+    const stSortedCasings = [...sidetrack.casings].sort((a, b) => {
+      const odA = parseFractionInches(a.size) || 0;
+      const odB = parseFractionInches(b.size) || 0;
+      if (Math.abs(odB - odA) > 0.01) return odB - odA;
+      return a.shoeDepthFt - b.shoeDepthFt;
+    });
+
+    const stCasingHws: number[] = [];
+    stSortedCasings.forEach((csg, idx) => {
+      const odIn = parseFractionInches(csg.size) || Math.max(3.5, stOhDiaIn * 0.78);
+      const rawHw = winHw * (odIn / parentCsgOdIn);
+      const maxAllow =
+        idx === 0
+          ? Math.min(stOpenHw - 1.0, winHw - 2.4)
+          : Math.max(4.2, stCasingHws[idx - 1] - 1.8);
+      stCasingHws.push(Math.max(4.2, Math.min(maxAllow, rawHw)));
+    });
+
+    const getStBoreHwAtMd = (md: number): number => {
+      for (let i = stSortedCasings.length - 1; i >= 0; i--) {
+        const c = stSortedCasings[i];
+        const cTop = c.isLiner ? c.topDepthFt ?? winTopMd : 0;
+        if (md >= cTop - 1 && md <= c.shoeDepthFt + 1) {
+          return stCasingHws[i];
+        }
+      }
+      return stOpenHw;
+    };
+
+    return {
+      winTopMd,
+      winBotMd,
+      whipMd,
+      whipBaseMd,
+      minParentBarrierMd,
+      winHw,
+      parentCsgOdIn,
+      stOhDiaIn,
+      stOpenHw,
+      stSortedCasings,
+      stCasingHws,
+      getStBoreHwAtMd,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sidetrack, activeStTraj, sortedCasings, casingHalfWidths, computed.openHoles, maxMd, prodHalfW]);
+
+  const routeCompletionToSt = Boolean(
+    devStGeom && sidetrack && activeStTraj && isCompletionOnSidetrack(sidetrack)
+  );
+
+  // Seamless path sampler that stitches parent trajectory [startMd..winTopMd] with ST trajectory [winTopMd..endMd]
+  const sampleBranchRange = (
+    startMd: number,
+    endMd: number,
+    steps: number,
+    useSt: boolean
+  ): ScreenPt[] => {
+    if (!useSt || !activeStTraj || !devStGeom || endMd <= devStGeom.winTopMd + 0.5) {
+      return toScreenPts(sampleTrajectoryRange(trajectory, startMd, endMd, steps));
+    }
+    const winMd = devStGeom.winTopMd;
+    if (startMd >= winMd - 0.5) {
+      return toScreenPts(sampleTrajectoryRange(activeStTraj, startMd, endMd, steps));
+    }
+    const totalSpan = Math.max(1, endMd - startMd);
+    const upSteps = Math.max(6, Math.round(steps * ((winMd - startMd) / totalSpan)));
+    const dnSteps = Math.max(8, steps - upSteps);
+    const upSamples = sampleTrajectoryRange(trajectory, startMd, winMd, upSteps);
+    const dnSamples = sampleTrajectoryRange(activeStTraj, winMd, endMd, dnSteps);
+    return toScreenPts([...upSamples, ...dnSamples.slice(1)]);
+  };
+
+  const sampleCompletionAtMd = (md: number): ScreenPt => {
+    if (routeCompletionToSt && activeStTraj && devStGeom && md >= devStGeom.winTopMd) {
+      return sampleScreenOnTraj(activeStTraj, md, stMaxMd);
+    }
+    return sampleScreenAtMd(md);
+  };
+
+  const getCompletionBoreHwAtMd = (md: number): number => {
+    if (routeCompletionToSt && devStGeom && md >= devStGeom.winTopMd) {
+      return devStGeom.getStBoreHwAtMd(md);
+    }
+    return getDevBoreHwAtMd(md);
+  };
+
+  // Enforces physical order: any parent barrier at/below window renders strictly BELOW whipstock base
+  const resolveParentBarrierMd = (topDepthFt: number, cementCapFt = 0): number => {
+    if (!devStGeom || topDepthFt < devStGeom.winTopMd - 1) return topDepthFt;
+    const capPad = cementCapFt > 0 ? Math.max(cementCapFt, 35) : 0;
+    return Math.min(maxMd - 4, Math.max(topDepthFt, devStGeom.minParentBarrierMd + capPad));
+  };
 
   const applyHoverOverlay = (best: ScreenPt | null) => {
     const grp = hoverGroupRef.current;
@@ -429,7 +576,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
         if (lastLabeledTubingKey === odKey) return;
         lastLabeledTubingKey = odKey;
         const midMd = (row.topDepthFt + row.bottomDepthFt) / 2;
-        const pt = sampleScreenAtMd(midMd);
+        const pt = sampleCompletionAtMd(midMd);
         list.push({
           id: `eq-${row.id}`,
           pt,
@@ -440,7 +587,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
         return;
       }
       const midMd = (row.topDepthFt + row.bottomDepthFt) / 2;
-      const pt = sampleScreenAtMd(midMd);
+      const pt = sampleCompletionAtMd(midMd);
       const stateTag =
         row.kind === 'ssd'
           ? ` (${row.valveState === 'open' ? 'OPEN' : 'CLOSED'})`
@@ -456,12 +603,16 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
 
     // End of Tubing (EOT)
     if (computed.eotFt > 0) {
-      const eotPt = sampleScreenAtMd(computed.eotFt);
+      const eotPt = sampleCompletionAtMd(computed.eotFt);
       list.push({
         id: 'eq-eot',
         pt: eotPt,
         title: `EOT @ ${computed.eotFt.toLocaleString()}' MD`,
-        sub: `TVD ${Math.round(eotPt.sample.tvdFt).toLocaleString()}' · ${computed.activeLiftType}`,
+        sub: `TVD ${Math.round(eotPt.sample.tvdFt).toLocaleString()}' · ${
+          routeCompletionToSt && sidetrack && computed.eotFt >= sidetrack.topOfWindowMdFt
+            ? `${sidetrack.label || 'ST-1'} Completion`
+            : computed.activeLiftType
+        }`,
         color: '#1D4ED8',
       });
     }
@@ -544,10 +695,16 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
       });
     });
 
-    // Barriers / Plugs (route to Sidetrack when branch === 'sidetrack')
+    // Barriers / Plugs (route to Sidetrack when branch === 'sidetrack'; enforce whipstock clearance on parent)
     computed.barriers.forEach((b) => {
-      const midMd = (b.topDepthFt + b.bottomDepthFt) / 2;
       const isStBar = isItemOnSidetrack(b.branch, sidetrack) && Boolean(activeStTraj);
+      const effTopMd = isStBar
+        ? b.topDepthFt
+        : resolveParentBarrierMd(b.topDepthFt, b.cementCapFt ?? 0);
+      const midMd =
+        b.kind === 'cement_plug' && b.bottomDepthFt > effTopMd
+          ? (effTopMd + b.bottomDepthFt) / 2
+          : effTopMd;
       const pt =
         isStBar && activeStTraj
           ? sampleScreenOnTraj(activeStTraj, midMd, stMaxMd)
@@ -565,7 +722,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
     });
 
     // Sidetrack (ST) Callouts
-    if (sidetrack && activeStTraj) {
+    if (sidetrack && activeStTraj && devStGeom) {
       const winPt = sampleScreenAtMd(sidetrack.topOfWindowMdFt);
       list.push({
         id: 'st-window',
@@ -573,13 +730,24 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
         title: `T.O.W @ ${sidetrack.topOfWindowMdFt.toLocaleString()}' MD (${sidetrack.label || 'ST-1'})`,
         sub:
           sidetrack.method === 'open_hole_sidetrack'
-            ? 'Open-Hole Sidetrack Tie-In'
+            ? 'Open-Hole Kick-Off Cement Plug'
             : sidetrack.method === 'section_mill'
-            ? 'Section Mill Window'
-            : 'Whipstock Casing Exit',
+            ? `Section Mill Window + KOP Plug`
+            : `Whipstock @ ${Math.round(devStGeom.whipMd).toLocaleString()}' MD`,
         color: '#0F766E',
       });
-      sidetrack.casings.forEach((csg) => {
+      devStGeom.stSortedCasings.forEach((csg) => {
+        const cTopMd = csg.isLiner ? csg.topDepthFt ?? devStGeom.winTopMd : 0;
+        if (csg.isLiner && cTopMd < devStGeom.winTopMd) {
+          const tolPt = sampleScreenAtMd(cTopMd);
+          list.push({
+            id: `st-csg-tol-${csg.id}`,
+            pt: tolPt,
+            title: `[${sidetrack.label || 'ST-1'}] ${csg.size} Liner TOL @ ${Math.round(cTopMd).toLocaleString()}'`,
+            sub: `${Math.round(devStGeom.winTopMd - cTopMd).toLocaleString()}' lap · TVD ${Math.round(tolPt.sample.tvdFt).toLocaleString()}'`,
+            color: `#${csg.colorHex}`,
+          });
+        }
         const pt = sampleScreenOnTraj(activeStTraj, csg.shoeDepthFt, stMaxMd);
         list.push({
           id: `st-csg-${csg.id}`,
@@ -630,7 +798,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
       }
     }
     return sorted.map((item, idx) => ({ ...item, labelY: ys[idx] }));
-  }, [computed, trajectory, sidetrack, activeStTraj, maxMd, stMaxMd, toSx, toSy]);
+  }, [computed, trajectory, sidetrack, activeStTraj, devStGeom, routeCompletionToSt, maxMd, stMaxMd, toSx, toSy]);
 
   // Horizontal Plan View (N/S vs E/W)
   const PLAN_SIZE = 320;
@@ -1115,75 +1283,166 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                   );
                 })}
 
-                {/* 3. CURVED OPEN HOLE SECTION BELOW PRODUCTION SHOE */}
-                {maxMd > prodShoeMd + 20 &&
-                  (() => {
-                    const ohPts = toScreenPts(
-                      sampleTrajectoryRange(trajectory, prodShoeMd, maxMd, 90)
-                    );
-                    if (ohPts.length < 2) return null;
-                    const deepOh = computed.openHoles
-                      .filter((oh) => oh.bottomDepthFt > oh.topDepthFt)
-                      .sort((a, b) => b.bottomDepthFt - a.bottomDepthFt)[0];
-                    const ohW = deepOh
-                      ? computeOpenHoleHalfWidth(
-                          deepOh.size,
+                {/* 3. CURVED OPEN HOLE SECTION(S) BELOW PRODUCTION SHOE (or full wellbore if 0 casings) */}
+                {(() => {
+                  const exposedOpenHoles = computed.openHoles
+                    .filter((oh) => oh.bottomDepthFt > oh.topDepthFt)
+                    .sort((a, b) => a.topDepthFt - b.topDepthFt)
+                    .map((oh) => {
+                      const effTop = sortedCasings.length > 0 ? Math.max(oh.topDepthFt, prodShoeMd) : oh.topDepthFt;
+                      return {
+                        oh,
+                        effTop,
+                        effBot: oh.bottomDepthFt,
+                        ohW: computeOpenHoleHalfWidth(
+                          oh.size,
                           sortedCasings,
                           casingHalfWidths,
-                          deepOh.topDepthFt,
-                          deepOh.bottomDepthFt
-                        )
-                      : Math.max(10, prodHalfW - 2);
-                    const tdPt = ohPts[ohPts.length - 1];
+                          oh.topDepthFt,
+                          oh.bottomDepthFt,
+                          prodHalfW
+                        ),
+                      };
+                    })
+                    .filter((s) => s.effBot > s.effTop + 5);
+
+                  if (exposedOpenHoles.length > 0) {
                     return (
                       <g>
-                        <path
-                          d={buildOffsetPath(ohPts, -ohW)}
-                          fill="none"
-                          stroke="#475569"
-                          strokeWidth="1.5"
-                          strokeDasharray="5,4"
-                        />
-                        <path
-                          d={buildOffsetPath(ohPts, ohW)}
-                          fill="none"
-                          stroke="#475569"
-                          strokeWidth="1.5"
-                          strokeDasharray="5,4"
-                        />
-                        {/* Perpendicular TD Datum Bar */}
-                        <g
-                          transform={`translate(${tdPt.sx.toFixed(2)}, ${tdPt.sy.toFixed(
-                            2
-                          )}) rotate(${tdPt.angleDeg.toFixed(2)})`}
-                        >
-                          <line
-                            x1={-(ohW + 8)}
-                            y1="0"
-                            x2={ohW + 8}
-                            y2="0"
-                            stroke="#0F172A"
-                            strokeWidth="2.8"
-                          />
-                        </g>
+                        {exposedOpenHoles.map((sec, idx) => {
+                          const ohPts = toScreenPts(
+                            sampleTrajectoryRange(trajectory, sec.effTop, sec.effBot, 80)
+                          );
+                          if (ohPts.length < 2) return null;
+                          const prevSec = idx > 0 ? exposedOpenHoles[idx - 1] : null;
+                          const topPt = ohPts[0];
+                          const botPt = ohPts[ohPts.length - 1];
+                          const isDeepest = idx === exposedOpenHoles.length - 1;
+                          return (
+                            <g key={`dev-oh-${sec.oh.id}`}>
+                              {prevSec &&
+                                Math.abs(prevSec.ohW - sec.ohW) > 0.8 &&
+                                Math.abs(sec.effTop - prevSec.effBot) < 12 && (
+                                  <g
+                                    transform={`translate(${topPt.sx.toFixed(2)}, ${topPt.sy.toFixed(
+                                      2
+                                    )}) rotate(${topPt.angleDeg.toFixed(2)})`}
+                                  >
+                                    <line
+                                      x1={-Math.max(prevSec.ohW, sec.ohW)}
+                                      y1="0"
+                                      x2={-Math.min(prevSec.ohW, sec.ohW)}
+                                      y2="0"
+                                      stroke="#334155"
+                                      strokeWidth="1.8"
+                                    />
+                                    <line
+                                      x1={Math.min(prevSec.ohW, sec.ohW)}
+                                      y1="0"
+                                      x2={Math.max(prevSec.ohW, sec.ohW)}
+                                      y2="0"
+                                      stroke="#334155"
+                                      strokeWidth="1.8"
+                                    />
+                                  </g>
+                                )}
+                              <path
+                                d={buildOffsetPath(ohPts, -sec.ohW)}
+                                fill="none"
+                                stroke="#475569"
+                                strokeWidth="1.5"
+                                strokeDasharray="5,4"
+                              />
+                              <path
+                                d={buildOffsetPath(ohPts, sec.ohW)}
+                                fill="none"
+                                stroke="#475569"
+                                strokeWidth="1.5"
+                                strokeDasharray="5,4"
+                              />
+                              {isDeepest && (
+                                <g
+                                  transform={`translate(${botPt.sx.toFixed(2)}, ${botPt.sy.toFixed(
+                                    2
+                                  )}) rotate(${botPt.angleDeg.toFixed(2)})`}
+                                >
+                                  <line
+                                    x1={-(sec.ohW + 5)}
+                                    y1="0"
+                                    x2={sec.ohW + 5}
+                                    y2="0"
+                                    stroke="#0F172A"
+                                    strokeWidth="2.6"
+                                  />
+                                </g>
+                              )}
+                            </g>
+                          );
+                        })}
                       </g>
                     );
-                  })()}
+                  }
 
-                {/* 4. CURVED BARRIERS & PLUGS (Parent Hole — ST barriers render on Sidetrack branch below) */}
+                  if (maxMd <= prodShoeMd + 20) return null;
+                  const ohPts = toScreenPts(
+                    sampleTrajectoryRange(trajectory, prodShoeMd, maxMd, 90)
+                  );
+                  if (ohPts.length < 2) return null;
+                  const ohW = computeOpenHoleHalfWidth(
+                    computed.header.openHoleSizeIn ?? '8 1/2"',
+                    sortedCasings,
+                    casingHalfWidths,
+                    prodShoeMd,
+                    maxMd,
+                    prodHalfW
+                  );
+                  const tdPt = ohPts[ohPts.length - 1];
+                  return (
+                    <g>
+                      <path
+                        d={buildOffsetPath(ohPts, -ohW)}
+                        fill="none"
+                        stroke="#475569"
+                        strokeWidth="1.5"
+                        strokeDasharray="5,4"
+                      />
+                      <path
+                        d={buildOffsetPath(ohPts, ohW)}
+                        fill="none"
+                        stroke="#475569"
+                        strokeWidth="1.5"
+                        strokeDasharray="5,4"
+                      />
+                      {/* Perpendicular TD Datum Bar */}
+                      <g
+                        transform={`translate(${tdPt.sx.toFixed(2)}, ${tdPt.sy.toFixed(
+                          2
+                        )}) rotate(${tdPt.angleDeg.toFixed(2)})`}
+                      >
+                        <line
+                          x1={-(ohW + 5)}
+                          y1="0"
+                          x2={ohW + 5}
+                          y2="0"
+                          stroke="#0F172A"
+                          strokeWidth="2.6"
+                        />
+                      </g>
+                    </g>
+                  );
+                })()}
+
+                {/* 4. CURVED BARRIERS & PLUGS (Parent Hole — strictly below Whipstock base when below window!) */}
                 {computed.barriers
                   .filter((bar) => !(isItemOnSidetrack(bar.branch, sidetrack) && activeStTraj))
                   .map((bar) => {
-                  const barBoreHw = getDevBoreHwAtMd(bar.topDepthFt);
+                  const effTopMd = resolveParentBarrierMd(bar.topDepthFt, bar.cementCapFt ?? 0);
+                  const barBoreHw = getDevBoreHwAtMd(effTopMd);
                   const plugHw = Math.max(6, barBoreHw - 1.2);
                   if (bar.kind === 'cement_plug') {
+                    const effBotMd = Math.max(effTopMd + 30, bar.bottomDepthFt);
                     const bPts = toScreenPts(
-                      sampleTrajectoryRange(
-                        trajectory,
-                        bar.topDepthFt,
-                        Math.max(bar.topDepthFt + 30, bar.bottomDepthFt),
-                        40
-                      )
+                      sampleTrajectoryRange(trajectory, effTopMd, effBotMd, 40)
                     );
                     if (bPts.length < 2) return null;
                     return (
@@ -1201,7 +1460,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                     );
                   }
 
-                  const bpPt = sampleScreenAtMd(bar.topDepthFt);
+                  const bpPt = sampleScreenAtMd(effTopMd);
                   const capFt = bar.cementCapFt ?? 0;
                   const tbgAtPlug =
                     bar.kind === 'tubing_plug'
@@ -1224,16 +1483,16 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                     : Math.min(4, Math.max(2.6, barBoreHw - 2.5));
                   return (
                     <g key={`dev-bar-${bar.id}`}>
-                      {/* Optional dump-bailed cement cap above Bridge Plug */}
+                      {/* Optional dump-bailed cement cap above Bridge Plug (stays strictly below whipstock base!) */}
                       {bar.kind === 'bridge_plug' && capFt > 0 && (
                         (() => {
+                          const capFloorMd =
+                            devStGeom && bar.topDepthFt >= devStGeom.winTopMd - 1
+                              ? devStGeom.whipBaseMd + 6
+                              : 0;
+                          const capStartMd = Math.max(capFloorMd, effTopMd - Math.max(capFt, 50));
                           const capPts = toScreenPts(
-                            sampleTrajectoryRange(
-                              trajectory,
-                              Math.max(0, bar.topDepthFt - Math.max(capFt, 60)),
-                              bar.topDepthFt,
-                              25
-                            )
+                            sampleTrajectoryRange(trajectory, capStartMd, effTopMd, 25)
                           );
                           if (capPts.length < 2) return null;
                           return (
@@ -1362,24 +1621,434 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                   );
                 })}
 
-                {/* 6. CURVED PROPORTIONAL-OD TUBING SEGMENTS + CONDUITS */}
+                {/* 5.5 SIDETRACK (ST) BRANCH: Rendered BEFORE tubing/tools so ST completion renders cleanly in foreground inside ST casings! */}
+                {sidetrack && activeStTraj && devStGeom && (() => {
+                  const {
+                    winTopMd,
+                    winBotMd,
+                    whipBaseMd,
+                    winHw,
+                    stOpenHw,
+                    stSortedCasings,
+                    stCasingHws,
+                    getStBoreHwAtMd,
+                  } = devStGeom;
+                  const winPt = sampleScreenAtMd(winTopMd);
+                  const abndPts =
+                    sidetrack.abandonParentBelowWindow && maxMd > whipBaseMd + 10
+                      ? toScreenPts(sampleTrajectoryRange(trajectory, whipBaseMd, maxMd, 80))
+                      : [];
+                  const stOpenPts = toScreenPts(
+                    sampleTrajectoryRange(activeStTraj, winTopMd, stMaxMd, 100)
+                  );
+                  const stTdPt = stOpenPts[stOpenPts.length - 1];
+
+                  const stMidSample = stOpenPts[Math.min(stOpenPts.length - 1, Math.max(1, Math.round(stOpenPts.length * 0.45)))];
+                  const exitDot = stMidSample
+                    ? (stMidSample.sx - winPt.sx) * winPt.nx + (stMidSample.sy - winPt.sy) * winPt.ny
+                    : 1;
+                  const exitSign = exitDot >= 0 ? 1 : -1;
+
+                  const winSpanMd = Math.max(winBotMd - winTopMd, Math.max(35, (maxMd - winTopMd) * 0.035));
+                  const winCutPts = toScreenPts(
+                    sampleTrajectoryRange(trajectory, winTopMd, Math.min(maxMd, winTopMd + winSpanMd), 14)
+                  );
+
+                  const parentPlugsBelow = computed.barriers
+                    .filter((b) => !isItemOnSidetrack(b.branch, sidetrack) && b.topDepthFt >= winTopMd - 1)
+                    .sort((a, b) => a.topDepthFt - b.topDepthFt);
+                  const firstParentPlugMd = parentPlugsBelow[0]
+                    ? resolveParentBarrierMd(parentPlugsBelow[0].topDepthFt, parentPlugsBelow[0].cementCapFt ?? 0)
+                    : undefined;
+                  const breakMd =
+                    sidetrack.abandonParentBelowWindow && maxMd > whipBaseMd + 45
+                      ? firstParentPlugMd && firstParentPlugMd > whipBaseMd + 40
+                        ? (whipBaseMd + firstParentPlugMd) * 0.5
+                        : !firstParentPlugMd
+                        ? Math.min(maxMd - 30, whipBaseMd + Math.max(70, (maxMd - whipBaseMd) * 0.25))
+                        : null
+                      : null;
+                  const breakPt = breakMd !== null ? sampleScreenAtMd(breakMd) : null;
+                  const breakHw = breakMd !== null ? getDevBoreHwAtMd(breakMd) : winHw;
+
+                  const stPerfs = computed.perforations.filter((p) =>
+                    isItemOnSidetrack(p.branch, sidetrack)
+                  );
+                  const stBarriers = computed.barriers.filter((b) =>
+                    isItemOnSidetrack(b.branch, sidetrack)
+                  );
+
+                  const whipPt = sampleScreenAtMd(Math.min(maxMd, (winTopMd + whipBaseMd) * 0.52));
+                  const kickPlugPts = toScreenPts(
+                    sampleTrajectoryRange(
+                      trajectory,
+                      sidetrack.method === 'section_mill'
+                        ? Math.min(maxMd, winTopMd + winSpanMd * 0.78)
+                        : winTopMd + 4,
+                      Math.min(maxMd, whipBaseMd),
+                      22
+                    )
+                  );
+
+                  return (
+                    <g>
+                      {/* Subtle dimmed mask on abandoned parent hole below whipstock/kick-off base */}
+                      {abndPts.length >= 2 && (
+                        <polygon
+                          points={buildVariableRibbonPolygon(
+                            abndPts,
+                            (p) => -(getDevBoreHwAtMd(p.mdFt) + 7),
+                            (p) => getDevBoreHwAtMd(p.mdFt) + 7
+                          )}
+                          fill="#F1F5F9"
+                          fillOpacity="0.48"
+                        />
+                      )}
+
+                      {/* Method-Specific Milled Cutout on Parent Casing Wall(s) */}
+                      {winCutPts.length >= 2 && sidetrack.method === 'whipstock_window' && (
+                        <polygon
+                          points={buildRibbonPolygon(
+                            winCutPts,
+                            exitSign > 0 ? winHw - 1.4 : -(winHw + 6.5),
+                            exitSign > 0 ? winHw + 6.5 : -(winHw - 1.4)
+                          )}
+                          fill="#FFFFFF"
+                        />
+                      )}
+                      {winCutPts.length >= 2 && sidetrack.method === 'section_mill' && (
+                        <g>
+                          <polygon
+                            points={buildRibbonPolygon(winCutPts, -(winHw + 6.5), winHw + 6.5)}
+                            fill="#FFFFFF"
+                          />
+                          {[winCutPts[0], winCutPts[winCutPts.length - 1]].map((edgePt, eIdx) => (
+                            <g
+                              key={`sm-stub-${eIdx}`}
+                              transform={`translate(${edgePt.sx.toFixed(2)}, ${edgePt.sy.toFixed(2)}) rotate(${edgePt.angleDeg.toFixed(2)})`}
+                            >
+                              <line x1={-(winHw + 4)} y1="0" x2={-(winHw - 3)} y2="0" stroke="#0F172A" strokeWidth="1.5" />
+                              <line x1={winHw - 3} y1="0" x2={winHw + 4} y2="0" stroke="#0F172A" strokeWidth="1.5" />
+                            </g>
+                          ))}
+                        </g>
+                      )}
+
+                      {/* Double-Line Architectural Break (//) on abandoned parent casing strictly below whipstock base */}
+                      {breakPt && (
+                        <g
+                          transform={`translate(${breakPt.sx.toFixed(2)}, ${breakPt.sy.toFixed(
+                            2
+                          )}) rotate(${breakPt.angleDeg.toFixed(2)})`}
+                        >
+                          <polygon
+                            points={`${-(breakHw + 8)},-3.5 ${breakHw + 8},-1.0 ${breakHw + 8},3.5 ${-(breakHw + 8)},1.0`}
+                            fill="#FFFFFF"
+                          />
+                          <line x1={-(breakHw + 8)} y1="-3.5" x2={breakHw + 8} y2="-1.0" stroke="#0F172A" strokeWidth="1.2" />
+                          <line x1={-(breakHw + 8)} y1="1.0" x2={breakHw + 8} y2="3.5" stroke="#0F172A" strokeWidth="1.2" />
+                        </g>
+                      )}
+
+                      {/* Sidetrack Open Hole (Proportional Borehole along exact Minimum Curvature Survey) */}
+                      {stOpenPts.length >= 2 && (
+                        <g>
+                          <polygon points={buildRibbonPolygon(stOpenPts, -stOpenHw, stOpenHw)} fill="#FFFFFF" />
+                          <polygon points={buildRibbonPolygon(stOpenPts, -stOpenHw, stOpenHw)} fill="#ECFEFF" fillOpacity="0.45" />
+                          <path d={buildOffsetPath(stOpenPts, -stOpenHw)} fill="none" stroke="#0F766E" strokeWidth="1.5" strokeDasharray="4,3" />
+                          <path d={buildOffsetPath(stOpenPts, stOpenHw)} fill="none" stroke="#0F766E" strokeWidth="1.5" strokeDasharray="4,3" />
+                        </g>
+                      )}
+
+                      {/* Method-Specific Kick-Off Geometry: Whipstock Ramp + Anchor Foot OR Kick-Off Cement Plug */}
+                      {sidetrack.method === 'whipstock_window' && (
+                        <g
+                          transform={`translate(${whipPt.sx.toFixed(2)}, ${whipPt.sy.toFixed(
+                            2
+                          )}) rotate(${whipPt.angleDeg.toFixed(2)})`}
+                        >
+                          <path
+                            d={
+                              exitSign > 0
+                                ? `M ${(-winHw + 1.6).toFixed(1)} -12 Q ${(-winHw * 0.15).toFixed(1)} 1 ${(winHw - 1.6).toFixed(1)} 7 L ${(winHw - 1.6).toFixed(1)} 12 L ${(-winHw + 1.6).toFixed(1)} 12 Z`
+                                : `M ${(winHw - 1.6).toFixed(1)} -12 Q ${(winHw * 0.15).toFixed(1)} 1 ${(-winHw + 1.6).toFixed(1)} 7 L ${(-winHw + 1.6).toFixed(1)} 12 L ${(winHw - 1.6).toFixed(1)} 12 Z`
+                            }
+                            fill="url(#dev-whip-metal)"
+                            stroke="#0F172A"
+                            strokeWidth="1.0"
+                            strokeLinejoin="round"
+                          />
+                          <rect
+                            x={-winHw + 1.2}
+                            y="12"
+                            width={(winHw - 1.2) * 2}
+                            height="5"
+                            rx="0.7"
+                            fill="#1E293B"
+                            stroke="#0F172A"
+                            strokeWidth="0.9"
+                          />
+                        </g>
+                      )}
+
+                      {(sidetrack.method === 'section_mill' ||
+                        sidetrack.method === 'open_hole_sidetrack') &&
+                        kickPlugPts.length >= 2 && (
+                          <polygon
+                            points={buildVariableRibbonPolygon(
+                              kickPlugPts,
+                              (p) => -Math.max(5.5, getDevBoreHwAtMd(p.mdFt) - 1.2),
+                              (p) => Math.max(5.5, getDevBoreHwAtMd(p.mdFt) - 1.2)
+                            )}
+                            fill="url(#dev-plug-hatch)"
+                            stroke="#0F172A"
+                            strokeWidth="1.1"
+                          />
+                        )}
+
+                      {/* Sidetrack Casing & Liner Strings: Proportional widths, true Liner Lap + Hanger, Full Tie-Back from Surface */}
+                      {stSortedCasings.map((csg, idx) => {
+                        const hw = stCasingHws[idx];
+                        const cTopMd = csg.isLiner ? csg.topDepthFt ?? winTopMd : 0;
+                        const cShoeMd = Math.max(winBotMd + 20, csg.shoeDepthFt);
+                        const cPts = sampleBranchRange(cTopMd, cShoeMd, 110, true);
+                        if (cPts.length < 2) return null;
+                        const cShoePt = cPts[cPts.length - 1];
+                        const cmtThk = Math.min(3.2, Math.max(1.6, (stOpenHw - hw) * 0.72 + 1.3));
+                        const hasParentLap = csg.isLiner && cTopMd < winTopMd;
+                        const tolPt = hasParentLap ? sampleScreenAtMd(cTopMd) : null;
+                        const lapParentHw = hasParentLap ? getDevBoreHwAtMd(cTopMd) : winHw;
+
+                        return (
+                          <g key={`dev-st-csg-${csg.id}`}>
+                            <polygon points={buildRibbonPolygon(cPts, -(hw + cmtThk), -hw)} fill="url(#dev-cement-hatch)" stroke="#94A3B8" strokeWidth="0.35" />
+                            <polygon points={buildRibbonPolygon(cPts, hw, hw + cmtThk)} fill="url(#dev-cement-hatch)" stroke="#94A3B8" strokeWidth="0.35" />
+                            <polygon points={buildRibbonPolygon(cPts, -hw, hw)} fill="#FFFFFF" />
+                            <path d={buildOffsetPath(cPts, -hw)} fill="none" stroke={`#${csg.colorHex}`} strokeWidth="2.3" strokeLinecap="round" />
+                            <path d={buildOffsetPath(cPts, hw)} fill="none" stroke={`#${csg.colorHex}`} strokeWidth="2.3" strokeLinecap="round" />
+                            {hasParentLap && tolPt && (
+                              <g
+                                transform={`translate(${tolPt.sx.toFixed(2)}, ${tolPt.sy.toFixed(
+                                  2
+                                )}) rotate(${tolPt.angleDeg.toFixed(2)})`}
+                              >
+                                <polygon
+                                  points={`${-hw - 0.4},-1 ${-Math.min(lapParentHw - 0.8, hw + 5.2)},3 ${-hw - 0.4},7`}
+                                  fill={`#${csg.colorHex}`}
+                                  stroke="#0F172A"
+                                  strokeWidth="0.65"
+                                />
+                                <polygon
+                                  points={`${hw + 0.4},-1 ${Math.min(lapParentHw - 0.8, hw + 5.2)},3 ${hw + 0.4},7`}
+                                  fill={`#${csg.colorHex}`}
+                                  stroke="#0F172A"
+                                  strokeWidth="0.65"
+                                />
+                                <line x1={-hw - 1.8} y1="0" x2={hw + 1.8} y2="0" stroke={`#${csg.colorHex}`} strokeWidth="1.6" />
+                              </g>
+                            )}
+                            <g
+                              transform={`translate(${cShoePt.sx.toFixed(2)}, ${cShoePt.sy.toFixed(
+                                2
+                              )}) rotate(${cShoePt.angleDeg.toFixed(2)})`}
+                            >
+                              <polygon points={`${-hw},-7.5 ${-hw},0 ${-hw - 6},0`} fill={`#${csg.colorHex}`} />
+                              <polygon points={`${hw},-7.5 ${hw},0 ${hw + 6},0`} fill={`#${csg.colorHex}`} />
+                            </g>
+                          </g>
+                        );
+                      })}
+
+                      {/* Sidetrack Curved Perforations */}
+                      {stPerfs.map((perf) => {
+                        const pal = getPerfStatusPalette(perf.status);
+                        const shotCount = 4;
+                        const mds = Array.from({ length: shotCount }, (_, i) =>
+                          perf.fromFt + ((perf.toFt - perf.fromFt) * (i + 0.5)) / shotCount
+                        );
+                        const midPt = sampleScreenOnTraj(
+                          activeStTraj,
+                          (perf.fromFt + perf.toFt) / 2,
+                          stMaxMd
+                        );
+                        const midHw = getStBoreHwAtMd((perf.fromFt + perf.toFt) / 2);
+                        const badgeOff = midHw + 16;
+                        return (
+                          <g key={`dev-st-perf-${perf.id}`}>
+                            {mds.map((m, idx) => {
+                              const pt = sampleScreenOnTraj(activeStTraj, m, stMaxMd);
+                              const pfHw = getStBoreHwAtMd(m);
+                              const jetLen = Math.max(7.5, Math.min(11.5, pfHw * 0.95));
+                              return (
+                                <g
+                                  key={`${perf.id}-stj-${idx}`}
+                                  transform={`translate(${pt.sx.toFixed(2)}, ${pt.sy.toFixed(
+                                    2
+                                  )}) rotate(${pt.angleDeg.toFixed(2)})`}
+                                >
+                                  <polygon
+                                    points={`${-pfHw},-2.8 ${-pfHw - jetLen},0 ${-pfHw},2.8`}
+                                    fill={
+                                      pal.isCemented
+                                        ? 'url(#dev-perf-cement-hatch)'
+                                        : pal.isProposed
+                                        ? '#FEF3C7'
+                                        : `#${pal.primaryHex}`
+                                    }
+                                    stroke={`#${pal.darkTextHex}`}
+                                    strokeWidth="0.7"
+                                    strokeDasharray={pal.isProposed ? '2,1' : undefined}
+                                  />
+                                  <polygon
+                                    points={`${pfHw},-2.8 ${pfHw + jetLen},0 ${pfHw},2.8`}
+                                    fill={
+                                      pal.isCemented
+                                        ? 'url(#dev-perf-cement-hatch)'
+                                        : pal.isProposed
+                                        ? '#FEF3C7'
+                                        : `#${pal.primaryHex}`
+                                    }
+                                    stroke={`#${pal.darkTextHex}`}
+                                    strokeWidth="0.7"
+                                    strokeDasharray={pal.isProposed ? '2,1' : undefined}
+                                  />
+                                </g>
+                              );
+                            })}
+                            <text
+                              x={(midPt.sx + midPt.nx * badgeOff).toFixed(1)}
+                              y={(midPt.sy + midPt.ny * badgeOff + 3).toFixed(1)}
+                              textAnchor="middle"
+                              fontSize="9.5"
+                              fontWeight="800"
+                              fill={`#${pal.darkTextHex}`}
+                              fontFamily="monospace"
+                            >
+                              {perf.code}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Sidetrack Tangent-Aligned Barriers / Plugs */}
+                      {stBarriers.map((bar) => {
+                        const barHw = getStBoreHwAtMd(bar.topDepthFt);
+                        const plugHw = Math.max(4.5, barHw - 1.0);
+                        if (bar.kind === 'cement_plug') {
+                          const bPts = toScreenPts(
+                            sampleTrajectoryRange(
+                              activeStTraj,
+                              bar.topDepthFt,
+                              Math.max(bar.topDepthFt + 30, bar.bottomDepthFt),
+                              40
+                            )
+                          );
+                          if (bPts.length < 2) return null;
+                          return (
+                            <polygon
+                              key={`dev-st-bar-${bar.id}`}
+                              points={buildVariableRibbonPolygon(
+                                bPts,
+                                (p) => -Math.max(4.5, getStBoreHwAtMd(p.mdFt) - 1.0),
+                                (p) => Math.max(4.5, getStBoreHwAtMd(p.mdFt) - 1.0)
+                              )}
+                              fill="url(#dev-plug-hatch)"
+                              stroke="#0F172A"
+                              strokeWidth="1.2"
+                            />
+                          );
+                        }
+                        const bpPt = sampleScreenOnTraj(activeStTraj, bar.topDepthFt, stMaxMd);
+                        const capFt = bar.cementCapFt ?? 0;
+                        return (
+                          <g key={`dev-st-bar-${bar.id}`}>
+                            {bar.kind === 'bridge_plug' && capFt > 0 && (() => {
+                              const capPts = toScreenPts(
+                                sampleTrajectoryRange(
+                                  activeStTraj,
+                                  Math.max(winTopMd, bar.topDepthFt - Math.max(capFt, 45)),
+                                  bar.topDepthFt,
+                                  20
+                                )
+                              );
+                              if (capPts.length < 2) return null;
+                              return (
+                                <polygon
+                                  points={buildVariableRibbonPolygon(
+                                    capPts,
+                                    (p) => -Math.max(4.5, getStBoreHwAtMd(p.mdFt) - 1.0),
+                                    (p) => Math.max(4.5, getStBoreHwAtMd(p.mdFt) - 1.0)
+                                  )}
+                                  fill="url(#dev-plug-hatch)"
+                                  stroke="#475569"
+                                  strokeWidth="0.9"
+                                />
+                              );
+                            })()}
+                            <g
+                              transform={`translate(${bpPt.sx.toFixed(2)}, ${bpPt.sy.toFixed(
+                                2
+                              )}) rotate(${bpPt.angleDeg.toFixed(2)})`}
+                            >
+                              {bar.kind === 'bridge_plug' ? (
+                                <>
+                                  <rect x={-plugHw} y="-7" width={plugHw * 2} height="14" rx="1.2" fill="url(#dev-bp-metal)" stroke="#0F172A" strokeWidth="1.15" />
+                                  <rect x={-plugHw - 0.4} y="-7" width={plugHw * 2 + 0.8} height="4.2" rx="0.8" fill="#0F172A" />
+                                </>
+                              ) : (
+                                <rect x={-plugHw} y="-4.5" width={plugHw * 2} height="9" rx="1" fill="#475569" stroke="#0F172A" strokeWidth="1" />
+                              )}
+                            </g>
+                          </g>
+                        );
+                      })}
+
+                      {/* Inline T.O.W Label right beside Window Cutout */}
+                      <text
+                        x={(winPt.sx + winPt.nx * exitSign * (winHw + 14)).toFixed(1)}
+                        y={(winPt.sy + winPt.ny * exitSign * (winHw + 14) - 4).toFixed(1)}
+                        textAnchor={exitSign > 0 ? 'start' : 'end'}
+                        fontSize="8.2"
+                        fontWeight="800"
+                        fill="#0F172A"
+                        fontFamily="monospace"
+                      >
+                        T.O.W @{Math.round(winTopMd).toLocaleString()}&apos;
+                      </text>
+
+                      {/* ST TD Bar (±(boreHw + 5)) */}
+                      {stTdPt && (() => {
+                        const stTdHw = getStBoreHwAtMd(stMaxMd);
+                        return (
+                          <g
+                            transform={`translate(${stTdPt.sx.toFixed(2)}, ${stTdPt.sy.toFixed(
+                              2
+                            )}) rotate(${stTdPt.angleDeg.toFixed(2)})`}
+                          >
+                            <line x1={-(stTdHw + 5)} y1={0} x2={stTdHw + 5} y2={0} stroke="#0F766E" strokeWidth="2.4" />
+                          </g>
+                        );
+                      })()}
+                    </g>
+                  );
+                })()}
+
+                {/* 6. CURVED PROPORTIONAL-OD TUBING SEGMENTS + CONDUITS (Routes into ST-1 when completionBranch='sidetrack') */}
                 {computed.eotFt > tubingTopMd &&
                   (() => {
                     const devPipeHw = (odIn: number, boreHw: number) =>
-                      Math.min(Math.max(2.5, boreHw - 2.8), Math.max(2.3, pipeHalfWidthSvg(odIn, 30) * 0.56));
+                      Math.min(Math.max(2.2, boreHw - 2.2), Math.max(2.1, pipeHalfWidthSvg(odIn, 30) * 0.56));
                     const tubingRows = computed.tubing.filter((r) => r.kind === 'tubing');
                     const tbgEndMd =
                       computed.espRow
                         ? computed.espRow.topDepthFt
                         : computed.eotFt;
-                    const cablePts = toScreenPts(
-                      sampleTrajectoryRange(trajectory, tubingTopMd, tbgEndMd, 75)
-                    );
+                    const cablePts = sampleBranchRange(tubingTopMd, tbgEndMd, 75, routeCompletionToSt);
                     const mainPipeHw =
                       tubingRows.length > 0
                         ? devPipeHw(
                             getComponentOdInches(tubingRows[0]),
-                            getDevBoreHwAtMd((tubingRows[0].topDepthFt + tubingRows[0].bottomDepthFt) / 2)
+                            getCompletionBoreHwAtMd((tubingRows[0].topDepthFt + tubingRows[0].bottomDepthFt) / 2)
                           )
                         : 4.2;
 
@@ -1388,15 +2057,13 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                         {tubingRows.map((tr) => {
                           const segHw = devPipeHw(
                             getComponentOdInches(tr),
-                            getDevBoreHwAtMd((tr.topDepthFt + tr.bottomDepthFt) / 2)
+                            getCompletionBoreHwAtMd((tr.topDepthFt + tr.bottomDepthFt) / 2)
                           );
-                          const segPts = toScreenPts(
-                            sampleTrajectoryRange(
-                              trajectory,
-                              tr.topDepthFt,
-                              Math.max(tr.topDepthFt + 15, tr.bottomDepthFt),
-                              Math.max(12, Math.round((tr.lengthFt / Math.max(1, maxMd)) * 75))
-                            )
+                          const segPts = sampleBranchRange(
+                            tr.topDepthFt,
+                            Math.max(tr.topDepthFt + 15, tr.bottomDepthFt),
+                            Math.max(12, Math.round((tr.lengthFt / Math.max(1, maxMd)) * 75)),
+                            routeCompletionToSt
                           );
                           if (segPts.length < 2) return null;
                           return (
@@ -1441,9 +2108,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                               : computed.pcpRow
                               ? computed.pcpRow.topDepthFt
                               : tbgEndMd;
-                            const rodPts = toScreenPts(
-                              sampleTrajectoryRange(trajectory, 0, rodEnd, 75)
-                            );
+                            const rodPts = sampleBranchRange(0, rodEnd, 75, routeCompletionToSt);
                             return (
                               <path
                                 d={buildOffsetPath(rodPts, 0)}
@@ -1457,9 +2122,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                         {/* SSSV Hydraulic Control Line */}
                         {sssvRow &&
                           (() => {
-                            const clPts = toScreenPts(
-                              sampleTrajectoryRange(trajectory, 0, sssvRow.topDepthFt, 60)
-                            );
+                            const clPts = sampleBranchRange(0, sssvRow.topDepthFt, 60, routeCompletionToSt);
                             return (
                               <path
                                 d={buildOffsetPath(clPts, -(mainPipeHw + 2.4))}
@@ -1474,22 +2137,22 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                     );
                   })()}
 
-                {/* 7. ROTATED PROPORTIONAL-OD DOWNHOLE TOOLS & PUMPS ALONG CURVED BOREHOLE */}
+                {/* 7. ROTATED PROPORTIONAL-OD DOWNHOLE TOOLS & PUMPS ALONG CURVED BOREHOLE (Routes into ST-1 when enabled) */}
                 {computed.tubing.map((row, rowIdx) => {
                   if (row.kind === 'datum' || row.kind === 'hanger' || row.kind === 'tubing') {
                     return null;
                   }
                   const midMd = (row.topDepthFt + row.bottomDepthFt) / 2;
-                  const pt = sampleScreenAtMd(midMd);
-                  const localBoreHw = getDevBoreHwAtMd(midMd);
+                  const pt = sampleCompletionAtMd(midMd);
+                  const localBoreHw = getCompletionBoreHwAtMd(midMd);
                   const odIn = getComponentOdInches(row);
                   const tHw = Math.min(
-                    Math.max(4.5, localBoreHw - 1.5),
-                    Math.max(4.5, toolHalfWidthSvg(odIn, row.kind, 30) * 0.65)
+                    Math.max(4.0, localBoreHw - 1.3),
+                    Math.max(4.0, toolHalfWidthSvg(odIn, row.kind, 30) * 0.65)
                   );
                   const pHw = Math.min(
-                    Math.max(2.6, localBoreHw - 2.6),
-                    Math.max(2.6, pipeHalfWidthSvg(odIn, 30) * 0.56)
+                    Math.max(2.3, localBoreHw - 2.2),
+                    Math.max(2.3, pipeHalfWidthSvg(odIn, 30) * 0.56)
                   );
                   // Adjacent pipe widths for tapered crossover rendering
                   const prevPipe = [...computed.tubing.slice(0, rowIdx)]
@@ -1862,452 +2525,6 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                       </g>
                     );
                   })()}
-
-                {/* SIDETRACK (ST) BRANCH: Precision Cutaway Window + Parent Break + Survey-Curved ST Hole, Casings, Perfs & Plugs */}
-                {sidetrack && activeStTraj && (() => {
-                  const winTopMd = sidetrack.topOfWindowMdFt;
-                  const winBotMd = Math.max(
-                    winTopMd + 14,
-                    sidetrack.bottomOfWindowMdFt ?? winTopMd + 20
-                  );
-                  const whipMd = Math.max(winBotMd, sidetrack.whipstockDepthFt ?? winBotMd + 8);
-                  const winPt = sampleScreenAtMd(winTopMd);
-                  const abndPts =
-                    sidetrack.abandonParentBelowWindow && maxMd > winBotMd + 10
-                      ? toScreenPts(sampleTrajectoryRange(trajectory, winBotMd, maxMd, 80))
-                      : [];
-                  const stOpenPts = toScreenPts(
-                    sampleTrajectoryRange(activeStTraj, winTopMd, stMaxMd, 100)
-                  );
-                  const stTdPt = stOpenPts[stOpenPts.length - 1];
-                  const stSortedCasings = [...sidetrack.casings].sort(
-                    (a, b) => a.shoeDepthFt - b.shoeDepthFt
-                  );
-                  const winHw = getDevBoreHwAtMd(winTopMd);
-                  const stOpenHw = 9.5;
-
-                  // Determine exit side (+1 = right/positive normal, -1 = left/negative normal) directly from Deviation Survey
-                  const stMidSample = stOpenPts[Math.min(stOpenPts.length - 1, Math.max(1, Math.round(stOpenPts.length * 0.45)))];
-                  const exitDot = stMidSample
-                    ? (stMidSample.sx - winPt.sx) * winPt.nx + (stMidSample.sy - winPt.sy) * winPt.ny
-                    : 1;
-                  const exitSign = exitDot >= 0 ? 1 : -1;
-
-                  // Exact sidetrack bore half-width at any ST MD
-                  const getStBoreHwAtMd = (md: number): number => {
-                    for (let i = stSortedCasings.length - 1; i >= 0; i--) {
-                      const c = stSortedCasings[i];
-                      const cTop = c.isLiner ? Math.max(winTopMd, c.topDepthFt ?? winTopMd) : winTopMd;
-                      if (md >= cTop - 1 && md <= c.shoeDepthFt + 1) {
-                        return Math.max(7.2, 11.5 - i * 2.1);
-                      }
-                    }
-                    return stOpenHw;
-                  };
-
-                  // Clean window cutout points along parent casing wall
-                  const winSpanMd = Math.max(winBotMd - winTopMd, Math.max(35, (maxMd - winTopMd) * 0.035));
-                  const winCutPts = toScreenPts(
-                    sampleTrajectoryRange(trajectory, winTopMd, Math.min(maxMd, winTopMd + winSpanMd), 14)
-                  );
-
-                  // Parent hole double-line schematic break (//) below window when parent is abandoned
-                  const parentPlugsBelow = computed.barriers
-                    .filter((b) => !isItemOnSidetrack(b.branch, sidetrack) && b.topDepthFt > winBotMd)
-                    .sort((a, b) => a.topDepthFt - b.topDepthFt);
-                  const firstParentPlugMd = parentPlugsBelow[0]?.topDepthFt;
-                  const breakMd =
-                    sidetrack.abandonParentBelowWindow && maxMd > winBotMd + 40
-                      ? firstParentPlugMd && firstParentPlugMd > winBotMd + 60
-                        ? (winBotMd + firstParentPlugMd) * 0.52
-                        : Math.min(maxMd - 30, winBotMd + Math.max(80, (maxMd - winBotMd) * 0.25))
-                      : null;
-                  const breakPt = breakMd !== null ? sampleScreenAtMd(breakMd) : null;
-                  const breakHw = breakMd !== null ? getDevBoreHwAtMd(breakMd) : winHw;
-
-                  // Sidetrack-assigned perforations & barriers
-                  const stPerfs = computed.perforations.filter((p) =>
-                    isItemOnSidetrack(p.branch, sidetrack)
-                  );
-                  const stBarriers = computed.barriers.filter((b) =>
-                    isItemOnSidetrack(b.branch, sidetrack)
-                  );
-
-                  // Whipstock screen point
-                  const whipPt = sampleScreenAtMd(Math.min(maxMd, whipMd));
-
-                  return (
-                    <g>
-                      {/* Subtle dimmed mask on abandoned parent hole below window */}
-                      {abndPts.length >= 2 && (
-                        <polygon
-                          points={buildVariableRibbonPolygon(
-                            abndPts,
-                            (p) => -(getDevBoreHwAtMd(p.mdFt) + 7),
-                            (p) => getDevBoreHwAtMd(p.mdFt) + 7
-                          )}
-                          fill="#F1F5F9"
-                          fillOpacity="0.48"
-                        />
-                      )}
-
-                      {/* Clean Milled Casing Window Cutout opening on exit side of parent casing */}
-                      {winCutPts.length >= 2 && sidetrack.method !== 'open_hole_sidetrack' && (
-                        <polygon
-                          points={buildRibbonPolygon(
-                            winCutPts,
-                            exitSign > 0 ? winHw - 1.4 : -(winHw + 6.5),
-                            exitSign > 0 ? winHw + 6.5 : -(winHw - 1.4)
-                          )}
-                          fill="#FFFFFF"
-                        />
-                      )}
-
-                      {/* Double-Line Architectural Break (//) on abandoned parent casing below window */}
-                      {breakPt && (
-                        <g
-                          transform={`translate(${breakPt.sx.toFixed(2)}, ${breakPt.sy.toFixed(
-                            2
-                          )}) rotate(${breakPt.angleDeg.toFixed(2)})`}
-                        >
-                          <polygon
-                            points={`${-(breakHw + 8)},-3.5 ${breakHw + 8},-1.0 ${breakHw + 8},3.5 ${-(breakHw + 8)},1.0`}
-                            fill="#FFFFFF"
-                          />
-                          <line
-                            x1={-(breakHw + 8)}
-                            y1="-3.5"
-                            x2={breakHw + 8}
-                            y2="-1.0"
-                            stroke="#0F172A"
-                            strokeWidth="1.2"
-                          />
-                          <line
-                            x1={-(breakHw + 8)}
-                            y1="1.0"
-                            x2={breakHw + 8}
-                            y2="3.5"
-                            stroke="#0F172A"
-                            strokeWidth="1.2"
-                          />
-                        </g>
-                      )}
-
-                      {/* Sidetrack Open Hole (Dashed Wall Background along exact Deviation Survey) */}
-                      {stOpenPts.length >= 2 && (
-                        <g>
-                          <polygon
-                            points={buildRibbonPolygon(stOpenPts, -stOpenHw, stOpenHw)}
-                            fill="#FFFFFF"
-                          />
-                          <polygon
-                            points={buildRibbonPolygon(stOpenPts, -stOpenHw, stOpenHw)}
-                            fill="#ECFEFF"
-                            fillOpacity="0.45"
-                          />
-                          <path
-                            d={buildOffsetPath(stOpenPts, -stOpenHw)}
-                            fill="none"
-                            stroke="#0F766E"
-                            strokeWidth="1.5"
-                            strokeDasharray="4,3"
-                          />
-                          <path
-                            d={buildOffsetPath(stOpenPts, stOpenHw)}
-                            fill="none"
-                            stroke="#0F766E"
-                            strokeWidth="1.5"
-                            strokeDasharray="4,3"
-                          />
-                        </g>
-                      )}
-
-                      {/* Sidetrack Casing / Liner Strings (Survey-curved walls + Cement + Tangent-Aligned Shoes) */}
-                      {stSortedCasings.map((csg, idx) => {
-                        const hw = Math.max(7.2, 11.5 - idx * 2.1);
-                        const cTopMd = csg.isLiner
-                          ? Math.max(winTopMd, csg.topDepthFt ?? winTopMd)
-                          : winTopMd;
-                        const cShoeMd = Math.max(cTopMd + 20, csg.shoeDepthFt);
-                        const cPts = toScreenPts(
-                          sampleTrajectoryRange(activeStTraj, cTopMd, cShoeMd, 100)
-                        );
-                        if (cPts.length < 2) return null;
-                        const cShoePt = cPts[cPts.length - 1];
-                        return (
-                          <g key={`dev-st-csg-${csg.id}`}>
-                            <polygon
-                              points={buildRibbonPolygon(cPts, -(hw + 3.4), -hw)}
-                              fill="url(#dev-cement-hatch)"
-                              stroke="#94A3B8"
-                              strokeWidth="0.35"
-                            />
-                            <polygon
-                              points={buildRibbonPolygon(cPts, hw, hw + 3.4)}
-                              fill="url(#dev-cement-hatch)"
-                              stroke="#94A3B8"
-                              strokeWidth="0.35"
-                            />
-                            <polygon
-                              points={buildRibbonPolygon(cPts, -hw, hw)}
-                              fill="#FFFFFF"
-                            />
-                            <path
-                              d={buildOffsetPath(cPts, -hw)}
-                              fill="none"
-                              stroke={`#${csg.colorHex}`}
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                            />
-                            <path
-                              d={buildOffsetPath(cPts, hw)}
-                              fill="none"
-                              stroke={`#${csg.colorHex}`}
-                              strokeWidth="2.5"
-                              strokeLinecap="round"
-                            />
-                            {/* Solid Tangent-Aligned Shoe Triangles */}
-                            <g
-                              transform={`translate(${cShoePt.sx.toFixed(2)}, ${cShoePt.sy.toFixed(
-                                2
-                              )}) rotate(${cShoePt.angleDeg.toFixed(2)})`}
-                            >
-                              <polygon
-                                points={`${-hw},-8 ${-hw},0 ${-hw - 7},0`}
-                                fill={`#${csg.colorHex}`}
-                              />
-                              <polygon
-                                points={`${hw},-8 ${hw},0 ${hw + 7},0`}
-                                fill={`#${csg.colorHex}`}
-                              />
-                            </g>
-                          </g>
-                        );
-                      })}
-
-                      {/* Sidetrack Curved Perforations (Perpendicular Cones on Both Curved Walls + Zone Badge) */}
-                      {stPerfs.map((perf) => {
-                        const pal = getPerfStatusPalette(perf.status);
-                        const shotCount = 4;
-                        const mds = Array.from({ length: shotCount }, (_, i) =>
-                          perf.fromFt + ((perf.toFt - perf.fromFt) * (i + 0.5)) / shotCount
-                        );
-                        const midPt = sampleScreenOnTraj(
-                          activeStTraj,
-                          (perf.fromFt + perf.toFt) / 2,
-                          stMaxMd
-                        );
-                        const midHw = getStBoreHwAtMd((perf.fromFt + perf.toFt) / 2);
-                        const badgeOff = midHw + 16;
-                        return (
-                          <g key={`dev-st-perf-${perf.id}`}>
-                            {mds.map((m, idx) => {
-                              const pt = sampleScreenOnTraj(activeStTraj, m, stMaxMd);
-                              const pfHw = getStBoreHwAtMd(m);
-                              const jetLen = Math.max(7.5, Math.min(11.5, pfHw * 0.95));
-                              return (
-                                <g
-                                  key={`${perf.id}-stj-${idx}`}
-                                  transform={`translate(${pt.sx.toFixed(2)}, ${pt.sy.toFixed(
-                                    2
-                                  )}) rotate(${pt.angleDeg.toFixed(2)})`}
-                                >
-                                  <polygon
-                                    points={`${-pfHw},-2.8 ${-pfHw - jetLen},0 ${-pfHw},2.8`}
-                                    fill={
-                                      pal.isCemented
-                                        ? 'url(#dev-perf-cement-hatch)'
-                                        : pal.isProposed
-                                        ? '#FEF3C7'
-                                        : `#${pal.primaryHex}`
-                                    }
-                                    stroke={`#${pal.darkTextHex}`}
-                                    strokeWidth="0.7"
-                                    strokeDasharray={pal.isProposed ? '2,1' : undefined}
-                                  />
-                                  <polygon
-                                    points={`${pfHw},-2.8 ${pfHw + jetLen},0 ${pfHw},2.8`}
-                                    fill={
-                                      pal.isCemented
-                                        ? 'url(#dev-perf-cement-hatch)'
-                                        : pal.isProposed
-                                        ? '#FEF3C7'
-                                        : `#${pal.primaryHex}`
-                                    }
-                                    stroke={`#${pal.darkTextHex}`}
-                                    strokeWidth="0.7"
-                                    strokeDasharray={pal.isProposed ? '2,1' : undefined}
-                                  />
-                                </g>
-                              );
-                            })}
-                            <text
-                              x={(midPt.sx + midPt.nx * badgeOff).toFixed(1)}
-                              y={(midPt.sy + midPt.ny * badgeOff + 3).toFixed(1)}
-                              textAnchor="middle"
-                              fontSize="9.5"
-                              fontWeight="800"
-                              fill={`#${pal.darkTextHex}`}
-                              fontFamily="monospace"
-                            >
-                              {perf.code}
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {/* Sidetrack Tangent-Aligned Barriers / Plugs (Metallic Cylinder BP & Curved Cement Plugs) */}
-                      {stBarriers.map((bar) => {
-                        const barHw = getStBoreHwAtMd(bar.topDepthFt);
-                        const plugHw = Math.max(5.8, barHw - 1.0);
-                        if (bar.kind === 'cement_plug') {
-                          const bPts = toScreenPts(
-                            sampleTrajectoryRange(
-                              activeStTraj,
-                              bar.topDepthFt,
-                              Math.max(bar.topDepthFt + 30, bar.bottomDepthFt),
-                              40
-                            )
-                          );
-                          if (bPts.length < 2) return null;
-                          return (
-                            <polygon
-                              key={`dev-st-bar-${bar.id}`}
-                              points={buildVariableRibbonPolygon(
-                                bPts,
-                                (p) => -Math.max(5.8, getStBoreHwAtMd(p.mdFt) - 1.0),
-                                (p) => Math.max(5.8, getStBoreHwAtMd(p.mdFt) - 1.0)
-                              )}
-                              fill="url(#dev-plug-hatch)"
-                              stroke="#0F172A"
-                              strokeWidth="1.2"
-                            />
-                          );
-                        }
-                        const bpPt = sampleScreenOnTraj(activeStTraj, bar.topDepthFt, stMaxMd);
-                        const capFt = bar.cementCapFt ?? 0;
-                        return (
-                          <g key={`dev-st-bar-${bar.id}`}>
-                            {bar.kind === 'bridge_plug' && capFt > 0 && (() => {
-                              const capPts = toScreenPts(
-                                sampleTrajectoryRange(
-                                  activeStTraj,
-                                  Math.max(winTopMd, bar.topDepthFt - Math.max(capFt, 45)),
-                                  bar.topDepthFt,
-                                  20
-                                )
-                              );
-                              if (capPts.length < 2) return null;
-                              return (
-                                <polygon
-                                  points={buildVariableRibbonPolygon(
-                                    capPts,
-                                    (p) => -Math.max(5.8, getStBoreHwAtMd(p.mdFt) - 1.0),
-                                    (p) => Math.max(5.8, getStBoreHwAtMd(p.mdFt) - 1.0)
-                                  )}
-                                  fill="url(#dev-plug-hatch)"
-                                  stroke="#475569"
-                                  strokeWidth="0.9"
-                                />
-                              );
-                            })()}
-                            <g
-                              transform={`translate(${bpPt.sx.toFixed(2)}, ${bpPt.sy.toFixed(
-                                2
-                              )}) rotate(${bpPt.angleDeg.toFixed(2)})`}
-                            >
-                              {bar.kind === 'bridge_plug' ? (
-                                <>
-                                  {/* Sleek Metallic Cylinder + Solid Black Seal Element (matching schematic BP) */}
-                                  <rect
-                                    x={-plugHw}
-                                    y="-7"
-                                    width={plugHw * 2}
-                                    height="14"
-                                    rx="1.2"
-                                    fill="url(#dev-bp-metal)"
-                                    stroke="#0F172A"
-                                    strokeWidth="1.15"
-                                  />
-                                  <rect
-                                    x={-plugHw - 0.4}
-                                    y="-7"
-                                    width={plugHw * 2 + 0.8}
-                                    height="4.2"
-                                    rx="0.8"
-                                    fill="#0F172A"
-                                  />
-                                </>
-                              ) : (
-                                <rect
-                                  x={-plugHw}
-                                  y="-4.5"
-                                  width={plugHw * 2}
-                                  height="9"
-                                  rx="1"
-                                  fill="#475569"
-                                  stroke="#0F172A"
-                                  strokeWidth="1"
-                                />
-                              )}
-                            </g>
-                          </g>
-                        );
-                      })}
-
-                      {/* Whipstock Ramp inside Parent Casing (Sleek Metallic Deflector Wedge) */}
-                      {sidetrack.method === 'whipstock_window' && (
-                        <g
-                          transform={`translate(${whipPt.sx.toFixed(2)}, ${whipPt.sy.toFixed(
-                            2
-                          )}) rotate(${whipPt.angleDeg.toFixed(2)})`}
-                        >
-                          <polygon
-                            points={
-                              exitSign > 0
-                                ? `${-winHw + 1.8},10 ${winHw - 1.8},10 ${-winHw + 1.8},-13`
-                                : `${-winHw + 1.8},10 ${winHw - 1.8},10 ${winHw - 1.8},-13`
-                            }
-                            fill="url(#dev-whip-metal)"
-                            stroke="#0F172A"
-                            strokeWidth="1"
-                          />
-                        </g>
-                      )}
-
-                      {/* Inline T.O.W Label right beside Window Cutout */}
-                      <text
-                        x={(winPt.sx + winPt.nx * exitSign * (winHw + 14)).toFixed(1)}
-                        y={(winPt.sy + winPt.ny * exitSign * (winHw + 14) - 4).toFixed(1)}
-                        textAnchor={exitSign > 0 ? 'start' : 'end'}
-                        fontSize="8.2"
-                        fontWeight="800"
-                        fill="#0F172A"
-                        fontFamily="monospace"
-                      >
-                        T.O.W @{Math.round(winTopMd).toLocaleString()}&apos;
-                      </text>
-
-                      {/* ST TD Bar */}
-                      {stTdPt && (
-                        <g
-                          transform={`translate(${stTdPt.sx.toFixed(2)}, ${stTdPt.sy.toFixed(
-                            2
-                          )}) rotate(${stTdPt.angleDeg.toFixed(2)})`}
-                        >
-                          <line
-                            x1={-12}
-                            y1={0}
-                            x2={12}
-                            y2={0}
-                            stroke="#0F172A"
-                            strokeWidth="2.4"
-                          />
-                        </g>
-                      )}
-                    </g>
-                  );
-                })()}
 
                 {/* Interactive Crosshair Probe Marker (DOM-driven for 60fps zero-rerender tracking) */}
                 <g ref={hoverGroupRef} style={{ display: 'none' }}>
