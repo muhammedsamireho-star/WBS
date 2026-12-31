@@ -370,42 +370,42 @@ export const STANDARD_CASING_CATALOG: StandardCasingSpec[] = [
   },
   {
     id: 'csg-1358-882-k55',
-    label: '13-5/8" · 88.2 ppf · K-55 (Drift 12.250")',
+    label: '13-5/8" · 88.2 ppf · K-55 (Special Drift 12.250")',
     size: '13 5/8"',
     weightPpf: 88.2,
     grade: 'K-55',
     driftIdIn: '12.250',
-    defaultSectionLabel: 'Surface / Intermediate Casing (Heavy Wall)',
+    defaultSectionLabel: 'Surface / Intermediate Casing (Heavy Wall · Special Drift)',
     defaultColorHex: '1E293B',
   },
   {
     id: 'csg-1358-882-l80',
-    label: '13-5/8" · 88.2 ppf · L-80 (Drift 12.250")',
+    label: '13-5/8" · 88.2 ppf · L-80 (Special Drift 12.250")',
     size: '13 5/8"',
     weightPpf: 88.2,
     grade: 'L-80',
     driftIdIn: '12.250',
-    defaultSectionLabel: 'Intermediate / Surface Casing (Heavy Wall)',
+    defaultSectionLabel: 'Intermediate / Surface Casing (Heavy Wall · Special Drift)',
     defaultColorHex: '1E293B',
   },
   {
     id: 'csg-1358-882-p110',
-    label: '13-5/8" · 88.2 ppf · P-110 (Drift 12.250")',
+    label: '13-5/8" · 88.2 ppf · P-110 (Special Drift 12.250")',
     size: '13 5/8"',
     weightPpf: 88.2,
     grade: 'P-110',
     driftIdIn: '12.250',
-    defaultSectionLabel: 'Intermediate Casing (High Pressure · 12-1/4" Drift)',
+    defaultSectionLabel: 'Intermediate Casing (High Pressure · Special 12-1/4" Drift)',
     defaultColorHex: '1E293B',
   },
   {
     id: 'csg-1358-882-q125',
-    label: '13-5/8" · 88.2 ppf · Q-125 (Drift 12.250")',
+    label: '13-5/8" · 88.2 ppf · Q-125 (Special Drift 12.250")',
     size: '13 5/8"',
     weightPpf: 88.2,
     grade: 'Q-125',
     driftIdIn: '12.250',
-    defaultSectionLabel: 'Intermediate Casing (HPHT · 12-1/4" Drift)',
+    defaultSectionLabel: 'Intermediate Casing (HPHT · Special 12-1/4" Drift)',
     defaultColorHex: '1E293B',
   },
   {
@@ -683,6 +683,7 @@ export function buildSizedEquipmentFromCatalog(
   description: string;
   joints: string;
   minId: string;
+  driftId?: string;
   maxOd: string;
   lengthFt: number;
   colorHex: string;
@@ -690,12 +691,21 @@ export function buildSizedEquipmentFromCatalog(
 } {
   const tpl = EQUIPMENT_LIBRARY.find((e) => e.kind === kind) ?? EQUIPMENT_LIBRARY[0];
   const sz = STANDARD_TOOL_SIZES.find((s) => s.size === sizeStr) ?? STANDARD_TOOL_SIZES[2];
+  // API 11AX standard Pump Seating Nipple (PSN) seating bore IDs by nominal tubing size
+  const psnBoreBySize: Record<string, string> = {
+    '2-3/8"': '1.780',
+    '2-7/8"': '2.280',
+    '3-1/2"': '2.750',
+    '4-1/2"': '3.750',
+  };
+  const psnBoreId = psnBoreBySize[sz.size] ?? sz.nippleId;
 
   if (kind === 'hanger') {
     return {
       description: 'ESP Feed-Through Tubing Hanger (API 6A)',
       joints: '1',
       minId: sz.pipeId,
+      driftId: getApiTubingDriftId(sz.size, sz.pipeId),
       maxOd: '7.0',
       lengthFt: 1,
       colorHex: '475569',
@@ -711,6 +721,7 @@ export function buildSizedEquipmentFromCatalog(
       description: match.description,
       joints: tpl.defaultJoints,
       minId: match.minId,
+      driftId: match.driftIdIn ?? getApiTubingDriftId(match.size, match.minId),
       maxOd: match.maxOd,
       lengthFt: tpl.defaultLengthFt,
       colorHex: tpl.defaultColorHex,
@@ -719,7 +730,7 @@ export function buildSizedEquipmentFromCatalog(
 
   let desc = tpl.defaultDescription.replace(/2-3\/8"|2-7\/8"|3-1\/2"|4-1\/2"/g, sz.size);
   if (kind === 'psn') {
-    desc = `${sz.size} PSN (Pump Seating Nipple), ${materialGrade}`;
+    desc = `${sz.size} API 11AX PSN (${psnBoreId}" Seating Bore), ${materialGrade}`;
   } else if (kind === 'nipple') {
     desc = `${sz.size} X-Profile Landing Nipple (${sz.nippleId}" ID), ${materialGrade}`;
   } else if (kind === 'ssd') {
@@ -775,11 +786,22 @@ export function buildSizedEquipmentFromCatalog(
   const minId =
     kind === 'esp' || kind === 'bull_plug'
       ? '—'
-      : kind === 'psn' || kind === 'nipple' || kind === 'ssd' || kind === 'sssv' || kind === 'on_off_tool'
+      : kind === 'psn'
+      ? psnBoreId
+      : kind === 'nipple' || kind === 'ssd' || kind === 'sssv' || kind === 'on_off_tool'
       ? sz.nippleId
       : kind === 'srp'
       ? '2.000'
       : sz.pipeId;
+
+  const driftId =
+    kind === 'esp' || kind === 'bull_plug'
+      ? undefined
+      : kind === 'psn'
+      ? psnBoreId
+      : kind === 'nipple' || kind === 'ssd' || kind === 'sssv' || kind === 'on_off_tool'
+      ? sz.nippleId
+      : getApiTubingDriftId(sz.size, minId);
 
   const maxOd =
     kind === 'esp'
@@ -798,6 +820,7 @@ export function buildSizedEquipmentFromCatalog(
     description: desc,
     joints: tpl.defaultJoints,
     minId,
+    driftId,
     maxOd,
     lengthFt: tpl.defaultLengthFt,
     colorHex: tpl.defaultColorHex,
@@ -8707,22 +8730,40 @@ export const STANDARD_OPEN_HOLE_SIZES: StandardOpenHoleSizeSpec[] = [
   { size: '3 7/8"', diameterIn: 3.875, typicalCasingInside: 'Slimhole (below 4-1/2" Liner)' },
 ];
 
-/** Suggests the standard API bit/hole size drilled BELOW a given casing OD (passes through its drift ID) */
-export function suggestBitSizeBelowCasing(casingOdIn: number): string {
-  if (casingOdIn >= 19) return '17 1/2"';
+/** Suggests the largest standard API bit/hole size drilled BELOW a given casing (strictly passes through drift ID) */
+export function suggestBitSizeBelowCasing(casingOdIn: number, casingDriftIn?: number): string {
+  if (casingDriftIn !== undefined && Number.isFinite(casingDriftIn) && casingDriftIn > 0) {
+    const descSizes = [...STANDARD_OPEN_HOLE_SIZES].sort((a, b) => b.diameterIn - a.diameterIn);
+    const passing = descSizes.find((s) => s.diameterIn <= casingDriftIn - 0.02);
+    if (passing) return passing.size;
+    return '3 7/8"';
+  }
+  if (casingOdIn >= 28) return '26"';
+  if (casingOdIn >= 18.5) return '17 1/2"';
   if (casingOdIn >= 13) return '12 1/4"';
   if (casingOdIn >= 9.5) return '8 1/2"';
   if (casingOdIn >= 7.5) return '6 3/4"';
-  if (casingOdIn >= 6.8) return '6 1/8"';
+  if (casingOdIn >= 6.8) return '6"';
   if (casingOdIn >= 5.4) return '4 3/4"';
   if (casingOdIn >= 4.9) return '4 1/8"';
   return '3 7/8"';
 }
 
-/** Suggests the smallest standard drilled hole size that physically fits a casing of OD `casingOdIn` inside it */
+/** Suggests the standard API drilled hole size that provides proper annular cementing clearance over casing Coupling OD */
 export function suggestHoleSizeForCasingInside(casingOdIn: number): string {
+  if (casingOdIn >= 28) return '36"';
+  if (casingOdIn >= 18) return '26"';
+  if (casingOdIn >= 13) return '17 1/2"';
+  if (casingOdIn >= 11.5) return '14 3/4"';
+  if (casingOdIn >= 9.5) return '12 1/4"';
+  if (casingOdIn >= 8.5) return '10 5/8"';
+  if (casingOdIn >= 7.5) return '9 7/8"';
+  if (casingOdIn >= 6.8) return '8 1/2"';
+  if (casingOdIn >= 5.4) return '7 7/8"';
+  if (casingOdIn >= 4.9) return '6 1/2"';
+  if (casingOdIn >= 4.4) return '6 1/8"';
   const candidates = [...STANDARD_OPEN_HOLE_SIZES].sort((a, b) => a.diameterIn - b.diameterIn);
-  const match = candidates.find((s) => s.diameterIn >= casingOdIn + 0.75);
+  const match = candidates.find((s) => s.diameterIn >= casingOdIn + 1.25);
   return match?.size ?? '12 1/4"';
 }
 

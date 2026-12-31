@@ -100,7 +100,7 @@ export default function App() {
           <nav
             aria-label="Wellbore design workflow steps"
             role="tablist"
-            className="flex-1 min-w-0 flex items-center md:justify-center gap-1 sm:gap-5 overflow-x-auto py-1"
+            className="flex-1 min-w-0 h-14 flex items-stretch md:justify-center gap-1 sm:gap-5 overflow-x-auto"
           >
             {WORKFLOW_NAV.map((item) => {
               const isCurrent = activeStep === item.tab;
@@ -112,10 +112,10 @@ export default function App() {
                   role="tab"
                   aria-selected={isCurrent}
                   onClick={() => handleJumpToStep(item.tab)}
-                  className={`relative inline-flex items-center gap-1.5 px-2.5 sm:px-1 py-1.5 text-xs sm:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-1 border-b-2 text-xs sm:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isCurrent
-                      ? 'text-slate-950 dark:text-white font-semibold'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      ? 'border-teal-700 dark:border-teal-400 text-slate-950 dark:text-white font-semibold'
+                      : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   <span
@@ -132,12 +132,6 @@ export default function App() {
                     <span className="hidden lg:inline font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
                       {counter}
                     </span>
-                  )}
-                  {isCurrent && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-1 -bottom-[11px] h-0.5 bg-teal-700 dark:bg-teal-400 rounded-full"
-                    />
                   )}
                 </button>
               );

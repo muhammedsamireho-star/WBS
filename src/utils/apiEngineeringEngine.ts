@@ -1,6 +1,11 @@
-import { ComputedCompletionModel, isItemOnSidetrack } from '../types/completionState';
+import {
+  ComputedCompletionModel,
+  getPerfStatusPalette,
+  isItemOnSidetrack,
+} from '../types/completionState';
 import { resolveToolDriftIdIn } from '../data/oilfieldCatalog';
 import { ComputedTrajectory, sampleTrajectoryAtMd } from './directionalSurvey';
+import { getCasingRunInfo } from './wellboreGeometry';
 
 export type IntegrityVerdict = 'PASS' | 'WARN' | 'FAIL';
 
@@ -212,30 +217,41 @@ export function evaluateWellboreIntegrity(
 ): ApiEngineeringReport {
   const checks: IntegrityCheckItem[] = [];
 
-  // 1. Primary Production Tubing API 5CT Rating
-  const primaryTubing =
-    computed.tubing
-      .filter((t) => t.kind === 'tubing')
-      .sort((a, b) => b.lengthFt - a.lengthFt)[0] ?? null;
+  // 1. Production Tubing API 5CT Ratings (evaluate topmost section for axial tension & weakest section for burst)
+  const tubingSections = computed.tubing.filter((t) => t.kind === 'tubing');
+  const ratedTubingSections = tubingSections
+    .map((row) => {
+      const parsed = extractTubingSpecFromRow(row.description, row.minId);
+      const rating = computeApi5ctTubularRating({
+        label: row.description,
+        odIn: parsed.odIn,
+        idIn: parsed.idIn,
+        weightPpf: parsed.weightPpf,
+        grade: parsed.grade,
+      });
+      return rating ? { row, rating } : null;
+    })
+    .filter((x): x is { row: (typeof tubingSections)[number]; rating: TubularMechanicalRating } => x !== null);
 
-  let tubingRating: TubularMechanicalRating | null = null;
-  if (primaryTubing) {
-    const parsed = extractTubingSpecFromRow(primaryTubing.description, primaryTubing.minId);
-    tubingRating = computeApi5ctTubularRating({
-      label: primaryTubing.description,
-      odIn: parsed.odIn,
-      idIn: parsed.idIn,
-      weightPpf: parsed.weightPpf,
-      grade: parsed.grade,
-    });
-  }
+  const topmostTubing =
+    [...ratedTubingSections].sort((a, b) => a.row.topDepthFt - b.row.topDepthFt)[0] ?? null;
+  const weakestBurstTubing =
+    [...ratedTubingSections].sort((a, b) => a.rating.burstPsi - b.rating.burstPsi)[0] ?? null;
+  const tubingRating: TubularMechanicalRating | null =
+    weakestBurstTubing?.rating ?? topmostTubing?.rating ?? null;
 
-  // 2. Production Casing API 5CT Rating
+  // 2. Production Casing API 5CT Rating (API 5CT Table C.28/E.28 drift allowances)
+  const getApi5ctCasingDriftAllowance = (odIn: number): number => {
+    if (odIn >= 16) return 0.188;
+    if (odIn > 8.625) return 0.156;
+    return 0.125;
+  };
+
   let prodCasingRating: TubularMechanicalRating | null = null;
   if (computed.prodCasing) {
     const odIn = parseOilfieldSizeIn(computed.prodCasing.size);
     const drift = parseFloat(computed.prodCasing.driftIdIn);
-    const apiDriftAllowance = odIn >= 8.625 ? 0.156 : 0.125;
+    const apiDriftAllowance = getApi5ctCasingDriftAllowance(odIn);
     const estId = Number.isFinite(drift) ? drift + apiDriftAllowance : undefined;
     prodCasingRating = computeApi5ctTubularRating({
       label: `${computed.prodCasing.size} ${computed.prodCasing.weightPpf}# ${computed.prodCasing.grade}`,
@@ -246,11 +262,11 @@ export function evaluateWellboreIntegrity(
     });
   }
 
-  // 3. Tubing String Air & Buoyed Weight (configurable fluid density, default 9.5 ppg; steel = 65.45 ppg)
+  // 3. Tubing String Air & Buoyed Weight (configurable fluid density clamped to 6-22 ppg; steel = 65.45 ppg)
   const rawFluidPpg = Number(computed.header.fluidDensityPpg);
   const fluidDensityPpg =
-    Number.isFinite(rawFluidPpg) && rawFluidPpg >= 6 && rawFluidPpg <= 22
-      ? Number(rawFluidPpg.toFixed(2))
+    Number.isFinite(rawFluidPpg) && rawFluidPpg > 0
+      ? Number(Math.min(22, Math.max(6, rawFluidPpg)).toFixed(2))
       : 9.5;
   const buoyancyFactor = Number(Math.max(0.5, 1 - fluidDensityPpg / 65.45).toFixed(3));
 
@@ -259,6 +275,13 @@ export function evaluateWellboreIntegrity(
     if (row.kind === 'tubing') {
       const parsed = extractTubingSpecFromRow(row.description, row.minId);
       return sum + row.lengthFt * parsed.weightPpf;
+    }
+    if (row.kind === 'esp') {
+      // Heavy multi-stage pump + seal + motor housing (~40 lb/ft typical 500-series ESP)
+      return sum + row.lengthFt * 40;
+    }
+    if (row.kind === 'packer' || row.kind === 'tac') {
+      return sum + row.lengthFt * 22;
     }
     return sum + row.lengthFt * 14;
   }, 0);
@@ -282,20 +305,26 @@ export function evaluateWellboreIntegrity(
     Math.max(2500, Math.max(hydrostaticAtEotPsi, hydrostaticAtCsgShoePsi) * 0.85)
   );
 
-  if (tubingRating) {
-    const sfBurst = tubingRating.burstPsi / Math.max(1, designBurstLoadPsi);
-    const sfTensile = tubingRating.bodyYieldKips / Math.max(0.1, stringAirWeightKips);
+  if (tubingRating && topmostTubing) {
+    const burstRating = weakestBurstTubing?.rating ?? tubingRating;
+    const tensileRating = topmostTubing.rating;
+    const sfBurst = burstRating.burstPsi / Math.max(1, designBurstLoadPsi);
+    const sfTensile = tensileRating.bodyYieldKips / Math.max(0.1, stringAirWeightKips);
     const burstVerdict: IntegrityVerdict = sfBurst >= 1.25 ? 'PASS' : sfBurst >= 1.05 ? 'WARN' : 'FAIL';
     const tensileVerdict: IntegrityVerdict =
       sfTensile >= 1.5 ? 'PASS' : sfTensile >= 1.15 ? 'WARN' : 'FAIL';
     const tbgVerdict = worstVerdict(burstVerdict, tensileVerdict);
+    const isTaperedDiff =
+      weakestBurstTubing && weakestBurstTubing.row.id !== topmostTubing.row.id;
     checks.push({
       id: 'tbg-burst-collapse',
       title: 'Tubing API 5CT Envelope',
-      valueText: `Burst ${tubingRating.burstPsi.toLocaleString()} · Collapse ${tubingRating.collapsePsi.toLocaleString()} psi`,
-      thresholdText: `Burst SF ${sfBurst.toFixed(2)}× · Axial ${sfTensile.toFixed(1)}× (${tubingRating.grade})`,
+      valueText: `Burst ${burstRating.burstPsi.toLocaleString()} · Collapse ${burstRating.collapsePsi.toLocaleString()} psi`,
+      thresholdText: `Burst SF ${sfBurst.toFixed(2)}× · Axial ${sfTensile.toFixed(1)}× (${tensileRating.grade})`,
       verdict: tbgVerdict,
-      detail: `${tubingRating.odIn}" OD × ${tubingRating.wallIn}" WT (${tubingRating.collapseRegime}) · Yield ${tubingRating.bodyYieldKips}k vs ${stringAirWeightKips}k air (${buoyedWeightKips}k buoyed @ ${fluidDensityPpg} ppg)`,
+      detail: `${burstRating.odIn}" OD × ${burstRating.wallIn}" WT (${burstRating.collapseRegime}) · Top-joint yield ${tensileRating.bodyYieldKips}k${
+        isTaperedDiff ? ` (${tensileRating.odIn}" ${tensileRating.grade})` : ''
+      } vs ${stringAirWeightKips}k air (${buoyedWeightKips}k buoyed @ ${fluidDensityPpg} ppg)`,
     });
   }
 
@@ -313,30 +342,93 @@ export function evaluateWellboreIntegrity(
     });
   }
 
-  // 4. Radial Drift Clearance Check (Largest Downhole Tool OD vs Production Casing Drift ID)
+  // 4. Radial Drift Clearance Check (Per-tool against tightest covering casing/liner it actually enters)
   const downholeTools = computed.tubing.filter(
     (t) => t.kind !== 'datum' && t.kind !== 'hanger'
   );
   const parsedToolOds = downholeTools
     .map((t) => ({ row: t, od: parseFloat(t.maxOd) }))
     .filter((x) => Number.isFinite(x.od) && x.od > 0);
-  const largestTool = parsedToolOds.sort((a, b) => b.od - a.od)[0] ?? null;
-  const prodCasingDriftIn = computed.prodCasing ? parseFloat(computed.prodCasing.driftIdIn) : NaN;
-  const driftClearanceIn =
-    largestTool && Number.isFinite(prodCasingDriftIn)
-      ? Number((prodCasingDriftIn - largestTool.od).toFixed(3))
-      : null;
 
-  if (driftClearanceIn !== null && largestTool) {
+  const casingDrifts = computed.casings
+    .map((csg) => {
+      const runInfo = getCasingRunInfo(csg);
+      const topDepthFt = runInfo.isLiner ? runInfo.topDepthFt : 0;
+      const explicitDrift = parseFloat(csg.driftIdIn);
+      let driftIn = Number.isFinite(explicitDrift) && explicitDrift > 0 ? explicitDrift : NaN;
+      if (!Number.isFinite(driftIn)) {
+        const odIn = parseOilfieldSizeIn(csg.size);
+        if (odIn > 0 && csg.weightPpf > 0) {
+          const rated = computeApi5ctTubularRating({
+            label: csg.size,
+            odIn,
+            weightPpf: csg.weightPpf,
+            grade: csg.grade,
+          });
+          if (rated) {
+            driftIn = Number((rated.idIn - getApi5ctCasingDriftAllowance(odIn)).toFixed(3));
+          }
+        }
+      }
+      return {
+        casing: csg,
+        isLiner: runInfo.isLiner,
+        topDepthFt,
+        shoeDepthFt: csg.shoeDepthFt,
+        driftIn,
+      };
+    })
+    .filter((c) => Number.isFinite(c.driftIn) && c.driftIn > 0);
+
+  interface GoverningDriftMatch {
+    row: (typeof downholeTools)[number];
+    od: number;
+    casing: (typeof computed.casings)[number];
+    isLiner: boolean;
+    casingDriftIn: number;
+    clearanceIn: number;
+  }
+
+  let governingDrift: GoverningDriftMatch | null = null;
+  for (const item of parsedToolOds) {
+    // A tool run from surface to bottomDepthFt must pass through every casing/liner whose top is above bottomDepthFt
+    const covering = casingDrifts.filter((c) => c.topDepthFt < item.row.bottomDepthFt);
+    if (covering.length === 0) continue;
+    const tightestCasing = covering.reduce((best, cur) =>
+      cur.driftIn < best.driftIn ? cur : best
+    );
+    const clearanceIn = Number((tightestCasing.driftIn - item.od).toFixed(3));
+    if (!governingDrift || clearanceIn < governingDrift.clearanceIn) {
+      governingDrift = {
+        row: item.row,
+        od: item.od,
+        casing: tightestCasing.casing,
+        isLiner: tightestCasing.isLiner,
+        casingDriftIn: tightestCasing.driftIn,
+        clearanceIn,
+      };
+    }
+  }
+
+  const largestTool = parsedToolOds.sort((a, b) => b.od - a.od)[0] ?? null;
+  const prodCasingDriftRaw = computed.prodCasing ? parseFloat(computed.prodCasing.driftIdIn) : NaN;
+  const prodCasingDriftIn = governingDrift
+    ? governingDrift.casingDriftIn
+    : Number.isFinite(prodCasingDriftRaw)
+    ? prodCasingDriftRaw
+    : NaN;
+  const driftClearanceIn = governingDrift ? governingDrift.clearanceIn : null;
+
+  if (governingDrift && driftClearanceIn !== null) {
     const driftVerdict: IntegrityVerdict =
       driftClearanceIn >= 0.35 ? 'PASS' : driftClearanceIn >= 0.12 ? 'WARN' : 'FAIL';
     checks.push({
       id: 'drift-clearance',
       title: 'Radial Drift Clearance',
       valueText: `${driftClearanceIn.toFixed(3)}" (${driftClearanceIn >= 0 ? '+' : ''}${(driftClearanceIn / 2).toFixed(3)}"/side)`,
-      thresholdText: `Max OD ${largestTool.od.toFixed(3)}" vs Drift ${prodCasingDriftIn.toFixed(3)}"`,
+      thresholdText: `Tool OD ${governingDrift.od.toFixed(3)}" vs ${governingDrift.casing.size} Drift ${governingDrift.casingDriftIn.toFixed(3)}"`,
       verdict: driftVerdict,
-      detail: `Governing tool: ${largestTool.row.description} inside ${computed.prodCasing?.size} casing`,
+      detail: `Governing: ${governingDrift.row.description} (@ ${governingDrift.row.topDepthFt.toLocaleString()}'–${governingDrift.row.bottomDepthFt.toLocaleString()}' MD) inside ${governingDrift.casing.size} ${governingDrift.isLiner ? 'liner' : 'casing'}`,
     });
   }
 
@@ -416,25 +508,59 @@ export function evaluateWellboreIntegrity(
       detail: 'Add completion joints and PBTD / casing barriers to verify downhole EOT clearance',
     });
   } else {
-    const topBarrier =
-      casingBarriers.length > 0
-        ? Math.min(...casingBarriers.map((b) => b.topDepthFt))
-        : computed.header.pbtdFt;
-    const eotAboveBarrier = topBarrier - computed.eotFt;
+    const effectiveBarrierTops = casingBarriers.map((b) => {
+      const capFt = b.kind === 'bridge_plug' ? Math.max(0, Number(b.cementCapFt) || 0) : 0;
+      return {
+        barrier: b,
+        capFt,
+        effectiveTopFt: Math.max(0, b.topDepthFt - capFt),
+      };
+    });
+    const shallowestBarrier =
+      effectiveBarrierTops.length > 0
+        ? effectiveBarrierTops.reduce((best, cur) =>
+            cur.effectiveTopFt < best.effectiveTopFt ? cur : best
+          )
+        : null;
+    const topBarrier = shallowestBarrier ? shallowestBarrier.effectiveTopFt : computed.header.pbtdFt;
+    const eotAboveBarrier = Number((topBarrier - computed.eotFt).toFixed(2));
     const barrierVerdict: IntegrityVerdict =
       eotAboveBarrier >= 50 ? 'PASS' : eotAboveBarrier >= 0 ? 'WARN' : 'FAIL';
+
+    const parentPerfs = computed.perforations.filter(
+      (p) => !isItemOnSidetrack(p.branch, computed.sidetrack)
+    );
+    const hasActiveParentPerf = parentPerfs.some((p) => {
+      const pal = getPerfStatusPalette(p.status);
+      return !pal.isIsolated && !pal.isCemented;
+    });
+    const perfNoun = hasActiveParentPerf ? 'producing perf' : 'isolated perf';
+    const standoffPrefix = computed.espRow
+      ? 'ESP'
+      : computed.pcpRow
+      ? 'PCP'
+      : computed.srpRow || computed.pumpSpecsSrp
+      ? 'Pump'
+      : 'EOT';
+
     checks.push({
       id: 'eot-barrier',
       title: 'EOT & Barrier Clearance',
-      valueText: `${eotAboveBarrier.toLocaleString()}' above ${casingBarriers.length > 0 ? 'top casing plug' : 'PBTD'}`,
+      valueText: `${eotAboveBarrier.toLocaleString()}' above ${
+        shallowestBarrier ? 'top casing plug' : 'PBTD'
+      }`,
       thresholdText:
         computed.espSubmergenceFt !== null
-          ? `${computed.espSubmergenceFt.toLocaleString()}' above producing perf`
+          ? `${standoffPrefix} ${computed.espSubmergenceFt.toLocaleString()}' above ${perfNoun}`
           : `PBTD ${computed.header.pbtdFt.toLocaleString()}' MD`,
       verdict: barrierVerdict,
       detail: `EOT ${computed.eotFt.toLocaleString()}' MD (${eotTvdFt.toLocaleString()}' TVD) vs ${
-        casingBarriers.length > 0 ? 'Top Casing Barrier' : 'PBTD'
-      } ${topBarrier.toLocaleString()}' MD`,
+        shallowestBarrier
+          ? `${shallowestBarrier.barrier.label || 'Top Casing Barrier'} TOC ${topBarrier.toLocaleString()}' MD${
+              shallowestBarrier.capFt > 0 ? ` (incl. ${shallowestBarrier.capFt}' cmt cap)` : ''
+            }`
+          : `PBTD ${topBarrier.toLocaleString()}' MD`
+      }`,
     });
   }
 
@@ -453,7 +579,7 @@ export function evaluateWellboreIntegrity(
     fluidDensityPpg,
     buoyancyFactor,
     driftClearanceIn,
-    maxToolOdIn: largestTool ? largestTool.od : null,
+    maxToolOdIn: governingDrift ? governingDrift.od : largestTool ? largestTool.od : null,
     prodCasingDriftIn: Number.isFinite(prodCasingDriftIn) ? prodCasingDriftIn : null,
     minStringDriftIn,
     minStringDriftTool,

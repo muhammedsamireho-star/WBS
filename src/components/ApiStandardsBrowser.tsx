@@ -186,6 +186,29 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
       setFormMsg('Enter a standard code and label.');
       return;
     }
+    const wtNum = Number(newWeight);
+    const ratingNum = Number(newRatingPsi);
+    const idNum = parseFloat(newIdIn);
+    const odNum = parseFloat(newOdIn);
+    if (Number.isFinite(wtNum) && wtNum < 0) {
+      setFormMsg('Weight (ppf) cannot be negative.');
+      return;
+    }
+    if (Number.isFinite(ratingNum) && ratingNum < 0) {
+      setFormMsg('Rating (psi) cannot be negative.');
+      return;
+    }
+    if (
+      (newIdIn.trim() && Number.isFinite(idNum) && idNum < 0) ||
+      (newOdIn.trim() && Number.isFinite(odNum) && odNum < 0)
+    ) {
+      setFormMsg('ID and OD cannot be negative.');
+      return;
+    }
+    if (Number.isFinite(idNum) && idNum > 0 && Number.isFinite(odNum) && odNum > 0 && idNum >= odNum) {
+      setFormMsg('Min ID / Drift must be smaller than Max OD.');
+      return;
+    }
     setSaving(true);
     setFormMsg(null);
     try {
@@ -195,11 +218,11 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
         label: newLabel.trim(),
         spec: {
           size: newSize.trim(),
-          weightPpf: Number(newWeight) || 0,
+          weightPpf: Number.isFinite(wtNum) && wtNum >= 0 ? wtNum : 0,
           grade: newGrade.trim(),
           minId: newIdIn.trim(),
           maxOd: newOdIn.trim(),
-          ratingPsi: Number(newRatingPsi) || 5000,
+          ratingPsi: Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum : 5000,
         },
       });
       setNewCode('');
@@ -270,7 +293,12 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
               type="button"
               role="tab"
               aria-selected={category === t.id}
-              onClick={() => setCategory(t.id)}
+              onClick={() => {
+                setCategory(t.id);
+                if (t.id === 'lift' && vendorFilter === 'global') {
+                  setVendorFilter('all');
+                }
+              }}
               className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                 category === t.id
                   ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
@@ -424,6 +452,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
                 <span>Wt (ppf):</span>
                 <input
                   type="number"
+                  min="0"
                   step="0.1"
                   value={newWeight}
                   onChange={(e) => setNewWeight(e.target.value)}
@@ -434,6 +463,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
                 <span>Rating (psi):</span>
                 <input
                   type="number"
+                  min="0"
                   value={newRatingPsi}
                   onChange={(e) => setNewRatingPsi(e.target.value)}
                   className="w-24 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded"
@@ -544,6 +574,44 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
                           description: item.label,
                           notes: 'Cloud custom packer',
                         });
+                      } else if (item.category === 'lift') {
+                        const txt = `${item.code} ${item.label}`.toLowerCase();
+                        const inferredKind: TubingComponentKind =
+                          txt.includes('esp')
+                            ? 'esp'
+                            : txt.includes('pcp')
+                            ? 'pcp'
+                            : txt.includes('srp') || txt.includes('rod pump')
+                            ? 'srp'
+                            : txt.includes('psn') || txt.includes('seating nipple')
+                            ? 'psn'
+                            : txt.includes('sssv') || txt.includes('safety valve')
+                            ? 'sssv'
+                            : txt.includes('ssd') || txt.includes('sliding')
+                            ? 'ssd'
+                            : txt.includes('glv') || txt.includes('gas lift')
+                            ? 'glv'
+                            : txt.includes('nipple') || txt.includes('xn')
+                            ? 'nipple'
+                            : txt.includes('check')
+                            ? 'check_valve'
+                            : 'pup_joint';
+                        const rawId = String(item.spec.minId || '2.750');
+                        const szStr = String(item.spec.size || '3-1/2"');
+                        onApplyToolSpec({
+                          id: item.id,
+                          vendor: 'API Standard',
+                          kind: inferredKind,
+                          size: szStr,
+                          apiSpec: item.code || 'Custom API',
+                          label: item.label,
+                          description: item.label,
+                          minId: rawId,
+                          driftIdIn: getApiTubingDriftId(szStr, rawId),
+                          maxOd: String(item.spec.maxOd || '4.500'),
+                          lengthFt: inferredKind === 'esp' ? 50 : 6,
+                          notes: 'Cloud custom completion tool',
+                        });
                       }
                     }}
                     className="px-2 py-1 text-[11px] font-semibold bg-emerald-700 text-white rounded hover:bg-emerald-800 cursor-pointer"
@@ -574,7 +642,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
                 <th className="py-2 px-3">Standard Tubing Specification</th>
                 <th className="py-2 px-3">Conn.</th>
                 <th className="py-2 px-3">Grade</th>
-                <th className="py-2 px-3 text-right">ID / OD</th>
+                <th className="py-2 px-3 text-right">ID / Max Cplg OD</th>
                 <th className="py-2 px-3 text-right">Drift ID (in)</th>
                 <th className="py-2 px-3 text-right">API Burst (psi)</th>
                 <th className="py-2 px-3 text-right">API Collapse (psi)</th>

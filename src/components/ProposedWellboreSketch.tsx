@@ -44,7 +44,9 @@ import {
   inferStandardRodLengthFt,
   isItemOnSidetrack,
   getPerfStatusPalette,
+  renumberTubingRows,
   resolveCalloutYPositions,
+  sanitizeCompletionModel,
 } from '../types/completionState';
 import {
   StandardCasingSpec,
@@ -1092,6 +1094,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       openHoleGeoms.length > 0
         ? openHoleGeoms[openHoleGeoms.length - 1].ohHw
         : prodHw;
+    const displayTdTvdFt = Math.round(
+      computed.header.tdTvdFt > 0 ? computed.header.tdTvdFt : trajectory.tdTvdFt
+    );
     items.push({
       id: 'c-td',
       hoverKey: 'td',
@@ -1100,8 +1105,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       xFrom: CX + Math.max(prodHw, deepestOhHw) + 6,
       title: `TD @ ${computed.header.tdMdFt.toLocaleString()}' MD`,
       sub: computed.header.targetFormation?.trim()
-        ? `${Math.round(trajectory.tdTvdFt).toLocaleString()}' TVD · ${computed.header.targetFormation.trim()}`
-        : `${Math.round(trajectory.tdTvdFt).toLocaleString()}' TVD`,
+        ? `${displayTdTvdFt.toLocaleString()}' TVD · ${computed.header.targetFormation.trim()}`
+        : `${displayTdTvdFt.toLocaleString()}' TVD`,
       colorHex: '0F172A',
     });
 
@@ -1347,17 +1352,17 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         hangerType: spec.hangerType,
       };
       if (prev.tubing.length === 0) {
-        return { ...prev, tubing: [newHanger] };
+        return { ...prev, tubing: renumberTubingRows([newHanger]) };
       }
       if (prev.tubing[0].kind === 'datum') {
         return {
           ...prev,
-          tubing: [prev.tubing[0], newHanger, ...prev.tubing.slice(1)],
+          tubing: renumberTubingRows([prev.tubing[0], newHanger, ...prev.tubing.slice(1)]),
         };
       }
       return {
         ...prev,
-        tubing: [newHanger, ...prev.tubing],
+        tubing: renumberTubingRows([newHanger, ...prev.tubing]),
       };
     });
     setSaveToast(`Updated Hanger → ${spec.code}`);
@@ -1520,50 +1525,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        const blank = createBlankCompletionModel();
-        if (parsed && parsed.header && Array.isArray(parsed.tubing) && Array.isArray(parsed.casings)) {
-          const sanitizedPumpSpecs =
-            parsed.pumpSpecs && typeof parsed.pumpSpecs === 'object'
-              ? {
-                  ...blank.pumpSpecs,
-                  ...parsed.pumpSpecs,
-                  rows: Array.isArray(parsed.pumpSpecs.rows) ? parsed.pumpSpecs.rows : [],
-                }
-              : blank.pumpSpecs;
-
-          const sanitizedModel: CompletionModel = {
-            header: {
-              ...blank.header,
-              ...parsed.header,
-            },
-            labels: {
-              ...blank.labels,
-              ...(parsed.labels && typeof parsed.labels === 'object' ? parsed.labels : {}),
-            },
-            tubing: parsed.tubing,
-            casings: parsed.casings,
-            openHoles: Array.isArray(parsed.openHoles) ? parsed.openHoles : blank.openHoles,
-            perforations: Array.isArray(parsed.perforations) ? parsed.perforations : [],
-            barriers: Array.isArray(parsed.barriers) ? parsed.barriers : [],
-            survey: Array.isArray(parsed.survey) ? parsed.survey : blank.survey,
-            vsAzimuthMode: parsed.vsAzimuthMode === 'manual' ? 'manual' : 'auto',
-            vsAzimuthDeg: Number.isFinite(Number(parsed.vsAzimuthDeg))
-              ? Number(parsed.vsAzimuthDeg)
-              : blank.vsAzimuthDeg,
-            pumpSpecs: sanitizedPumpSpecs,
-            calloutOverrides:
-              parsed.calloutOverrides && typeof parsed.calloutOverrides === 'object'
-                ? parsed.calloutOverrides
-                : undefined,
-            sidetrack:
-              parsed.sidetrack && typeof parsed.sidetrack === 'object'
-                ? {
-                    ...parsed.sidetrack,
-                    survey: Array.isArray(parsed.sidetrack.survey) ? parsed.sidetrack.survey : [],
-                    casings: Array.isArray(parsed.sidetrack.casings) ? parsed.sidetrack.casings : [],
-                  }
-                : undefined,
-          };
+        const sanitizedModel = sanitizeCompletionModel(parsed);
+        if (sanitizedModel) {
           setModel(sanitizedModel);
           showToast(`Loaded ${sanitizedModel.header.well || file.name}`, 2600);
         } else {
@@ -1919,7 +1882,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              setModel(rec.model);
+                              setModel(sanitizeCompletionModel(rec.model) ?? rec.model);
                               setShowSavedMenu(false);
                             }}
                             className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"

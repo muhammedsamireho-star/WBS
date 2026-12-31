@@ -41,7 +41,7 @@ export const EngineeringIntegrityPanel: React.FC<EngineeringIntegrityPanelProps>
   return (
     <section
       aria-label="Live API 5CT and 5C3 Engineering Verification"
-      className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden"
+      className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden max-w-[1260px] mx-auto"
     >
       <div className="px-4 py-2 bg-slate-50/70 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">

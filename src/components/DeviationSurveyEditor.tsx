@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowUpDown,
   ChevronDown,
   ClipboardPaste,
   GitBranch,
@@ -73,9 +75,11 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
 
   const commitSurvey = (
     nextStations: SurveyStationInput[],
-    notifySwitch: boolean
+    notifySwitch: boolean,
+    sortStations = true
   ): ComputedTrajectory => {
     const sorted = [...nextStations].sort((a, b) => a.mdFt - b.mdFt);
+    const storedStations = sortStations ? sorted : nextStations;
     const nextTraj = computeMinimumCurvatureTrajectory(
       sorted,
       model.vsAzimuthMode,
@@ -84,7 +88,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     );
     onChange({
       ...model,
-      survey: sorted,
+      survey: storedStations,
       header: {
         ...model.header,
         tdMdFt: Math.round(nextTraj.tdMdFt),
@@ -97,6 +101,15 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     return nextTraj;
   };
 
+  const sortSurveyByMd = () => {
+    const needsSort = model.survey.some(
+      (s, i) => i > 0 && s.mdFt < model.survey[i - 1].mdFt
+    );
+    if (needsSort) {
+      commitSurvey(model.survey, false, true);
+    }
+  };
+
   const applyParsedText = (raw: string) => {
     const { stations, skippedLines } = parseDeviationSurveyText(raw);
     if (stations.length < 2) {
@@ -105,7 +118,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
       );
       return;
     }
-    const nextTraj = commitSurvey(stations, true);
+    const nextTraj = commitSurvey(stations, true, true);
     setImportFeedback(
       `Applied ${stations.length} stations · TD ${Math.round(nextTraj.tdMdFt).toLocaleString()}' MD / ${Math.round(nextTraj.tdTvdFt).toLocaleString()}' TVD · Max Inc ${nextTraj.maxIncDeg.toFixed(1)}°${
         skippedLines > 0 ? ` (${skippedLines} header/blank skipped)` : ''
@@ -131,7 +144,8 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     const nextStations = model.survey.map((s) =>
       s.id === id ? { ...s, ...patch } : s
     );
-    commitSurvey(nextStations, false);
+    // Do NOT re-sort while typing so editing MD never jumps rows or steals input focus
+    commitSurvey(nextStations, false, false);
   };
 
   const addStation = () => {
@@ -387,16 +401,33 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
     });
   };
 
-  const updateStStation = (id: string, patch: Partial<SurveyStationInput>) => {
+  const updateStStation = (
+    id: string,
+    patch: Partial<SurveyStationInput>,
+    sortOnCommit = false
+  ) => {
     const base = ensureSidetrackSpec();
-    const nextSurvey = base.survey
-      .map((s) => (s.id === id ? { ...s, ...patch } : s))
-      .sort((a, b) => a.mdFt - b.mdFt);
-    const lastMd = nextSurvey[nextSurvey.length - 1]?.mdFt ?? base.tdMdFt;
+    const mapped = base.survey.map((s) => (s.id === id ? { ...s, ...patch } : s));
+    const nextSurvey = sortOnCommit
+      ? [...mapped].sort((a, b) => a.mdFt - b.mdFt)
+      : mapped;
+    const maxStationMd = nextSurvey.reduce((m, s) => Math.max(m, s.mdFt), 0);
     updateSidetrack({
       survey: nextSurvey,
-      tdMdFt: Math.max(base.topOfWindowMdFt + 100, Math.round(lastMd)),
+      tdMdFt: maxStationMd > base.tdMdFt ? Math.round(maxStationMd) : base.tdMdFt,
     });
+  };
+
+  const sortStSurveyByMd = () => {
+    const base = ensureSidetrackSpec();
+    const needsSort = base.survey.some(
+      (s, i) => i > 0 && s.mdFt < base.survey[i - 1].mdFt
+    );
+    if (needsSort) {
+      updateSidetrack({
+        survey: [...base.survey].sort((a, b) => a.mdFt - b.mdFt),
+      });
+    }
   };
 
   const removeStStation = (id: string) => {
@@ -574,14 +605,26 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 {model.survey.length} pts (TVD · VS · DLS)
               </span>
             </div>
-            <button
-              type="button"
-              onClick={addStation}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Station</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {model.survey.some((s, i) => i > 0 && s.mdFt < model.survey[i - 1].mdFt) && (
+                <button
+                  type="button"
+                  onClick={sortSurveyByMd}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowUpDown className="w-3 h-3" />
+                  <span>Sort by MD</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={addStation}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Station</span>
+              </button>
+            </div>
           </div>
 
           <div className="overflow-auto max-h-[420px] border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-[#111622]">
@@ -612,16 +655,20 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                       <td className="py-0.5 px-1 w-24">
                         <input
                           type="number"
+                          min="0"
                           value={st.mdFt}
                           onChange={(e) =>
                             updateStation(st.id, { mdFt: Math.max(0, Number(e.target.value) || 0) })
                           }
+                          onBlur={sortSurveyByMd}
                           className={cellInputBase}
                         />
                       </td>
                       <td className="py-0.5 px-1 w-20">
                         <input
                           type="number"
+                          min="0"
+                          max="180"
                           step="0.1"
                           value={st.incDeg}
                           onChange={(e) =>
@@ -762,16 +809,11 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   value={sidetrack.topOfWindowMdFt}
                   onChange={(e) => {
                     const top = Math.max(0, Number(e.target.value) || 0);
-                    updateSidetrack({
-                      topOfWindowMdFt: top,
-                      bottomOfWindowMdFt:
-                        sidetrack.bottomOfWindowMdFt && sidetrack.bottomOfWindowMdFt > top
-                          ? sidetrack.bottomOfWindowMdFt
-                          : top + 12,
-                    });
+                    updateSidetrack({ topOfWindowMdFt: top });
                   }}
                   className={`${inputBase} text-right`}
                 />
@@ -783,13 +825,11 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   value={sidetrack.bottomOfWindowMdFt ?? sidetrack.topOfWindowMdFt + 12}
                   onChange={(e) =>
                     updateSidetrack({
-                      bottomOfWindowMdFt: Math.max(
-                        sidetrack.topOfWindowMdFt,
-                        Number(e.target.value) || 0
-                      ),
+                      bottomOfWindowMdFt: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
                   className={`${inputBase} text-right`}
@@ -802,6 +842,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   value={sidetrack.whipstockDepthFt ?? sidetrack.topOfWindowMdFt + 15}
                   onChange={(e) =>
                     updateSidetrack({
@@ -818,19 +859,67 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 </label>
                 <input
                   type="number"
+                  min="0"
                   value={sidetrack.tdMdFt}
                   onChange={(e) =>
                     updateSidetrack({
-                      tdMdFt: Math.max(
-                        sidetrack.topOfWindowMdFt + 50,
-                        Number(e.target.value) || 0
-                      ),
+                      tdMdFt: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
                   className={`${inputBase} text-right`}
                 />
               </div>
             </div>
+
+            {(() => {
+              const parentTd = Math.max(trajectory.tdMdFt, model.header.tdMdFt);
+              const stWarnings: string[] = [];
+              if (parentTd > 0 && sidetrack.topOfWindowMdFt > parentTd) {
+                stWarnings.push(
+                  `Top of Window (${sidetrack.topOfWindowMdFt.toLocaleString()}') exceeds parent TD (${Math.round(parentTd).toLocaleString()}' MD).`
+                );
+              }
+              if (
+                sidetrack.bottomOfWindowMdFt !== undefined &&
+                sidetrack.bottomOfWindowMdFt < sidetrack.topOfWindowMdFt
+              ) {
+                stWarnings.push(
+                  `Bottom of Window (${sidetrack.bottomOfWindowMdFt.toLocaleString()}') is shallower than Top of Window (${sidetrack.topOfWindowMdFt.toLocaleString()}').`
+                );
+              }
+              if (
+                sidetrack.whipstockDepthFt !== undefined &&
+                sidetrack.whipstockDepthFt < sidetrack.topOfWindowMdFt
+              ) {
+                stWarnings.push(
+                  `Whipstock / Plug MD (${sidetrack.whipstockDepthFt.toLocaleString()}') is shallower than Top of Window (${sidetrack.topOfWindowMdFt.toLocaleString()}').`
+                );
+              }
+              if (sidetrack.tdMdFt <= sidetrack.topOfWindowMdFt) {
+                stWarnings.push(
+                  `Sidetrack TD (${sidetrack.tdMdFt.toLocaleString()}') must be deeper than Top of Window (${sidetrack.topOfWindowMdFt.toLocaleString()}').`
+                );
+              }
+              const badStLiner = sidetrack.casings.find(
+                (c) => c.isLiner && (c.topDepthFt ?? sidetrack.topOfWindowMdFt) >= c.shoeDepthFt
+              );
+              if (badStLiner) {
+                stWarnings.push(
+                  `ST liner ${badStLiner.size} has TOL ≥ Shoe MD (${badStLiner.shoeDepthFt.toLocaleString()}').`
+                );
+              }
+              if (stWarnings.length === 0) return null;
+              return (
+                <div className="flex items-start gap-2 px-3 py-2 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    {stWarnings.map((w, i) => (
+                      <div key={i}>{w}</div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -1018,15 +1107,14 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                               <td className="py-0.5 px-1 w-24">
                                 <input
                                   type="number"
+                                  min="0"
                                   value={st.mdFt}
                                   onChange={(e) =>
                                     updateStStation(st.id, {
-                                      mdFt: Math.max(
-                                        sidetrack.topOfWindowMdFt,
-                                        Number(e.target.value) || 0
-                                      ),
+                                      mdFt: Math.max(0, Number(e.target.value) || 0),
                                     })
                                   }
+                                  onBlur={sortStSurveyByMd}
                                   className={cellInputBase}
                                 />
                               </td>
@@ -1162,11 +1250,12 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                           <td className="py-1 px-1.5 w-16">
                             <input
                               type="number"
+                              min="0"
                               step="0.1"
                               value={csg.weightPpf}
                               onChange={(e) =>
                                 updateStCasing(csg.id, {
-                                  weightPpf: Number(e.target.value) || 0,
+                                  weightPpf: Math.max(0, Number(e.target.value) || 0),
                                 })
                               }
                               className={`${inputBase} text-right`}

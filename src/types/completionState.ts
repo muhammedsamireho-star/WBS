@@ -1299,34 +1299,39 @@ export function computeCompletionModel(model: CompletionModel): ComputedCompleti
     srpTargetPsnId: rawPumpSpecs.srpTargetPsnId,
     srpSeatMode: rawPumpSpecs.srpSeatMode,
     rows: (rawPumpSpecs.rows ?? []).map((r) => {
-      const rawLen = Math.max(0, Number(r.lengthFt) || 0);
-      const hasQty = r.qty !== undefined && r.qty !== null && Number(r.qty) > 0;
+      const hasExplicitLen =
+        r.lengthFt !== undefined && r.lengthFt !== null && Number.isFinite(Number(r.lengthFt));
+      const rawLen = hasExplicitLen ? Math.max(0, Number(r.lengthFt)) : 0;
+      const hasQtyField = r.qty !== undefined && r.qty !== null && Number.isFinite(Number(r.qty));
       const hasUnit = r.unitLengthFt !== undefined && r.unitLengthFt !== null && Number(r.unitLengthFt) > 0;
-      if (hasQty) {
-        const qty = Math.max(1, Math.round(Number(r.qty)));
+      if (hasQtyField) {
+        const qty = Math.max(0, Math.round(Number(r.qty)));
         const unitLengthFt = hasUnit
           ? Number(Number(r.unitLengthFt).toFixed(2))
           : inferStandardRodLengthFt(r.item, rawLen);
-        const computedLen = Number((qty * unitLengthFt).toFixed(2));
+        // Preserve explicit lengthFt (including 0) when present so editing Length never snaps back or mutates Std Len
+        const finalLen = hasExplicitLen
+          ? Number(rawLen.toFixed(2))
+          : Number((qty * unitLengthFt).toFixed(2));
         return {
           ...r,
           qty,
           unitLengthFt,
-          lengthFt: computedLen,
+          lengthFt: finalLen,
         };
       }
       if (hasUnit) {
         const unitLengthFt = Number(Number(r.unitLengthFt).toFixed(2));
         return {
           ...r,
-          qty: 1,
+          qty: hasExplicitLen && rawLen === 0 ? 0 : 1,
           unitLengthFt,
-          lengthFt: rawLen > 0 ? rawLen : unitLengthFt,
+          lengthFt: hasExplicitLen ? Number(rawLen.toFixed(2)) : unitLengthFt,
         };
       }
       return {
         ...r,
-        lengthFt: rawLen,
+        lengthFt: Number(rawLen.toFixed(2)),
       };
     }),
   };
@@ -1515,14 +1520,25 @@ export function computeCompletionModel(model: CompletionModel): ComputedCompleti
       ? Number((driftNum - toolOdNum).toFixed(3))
       : null;
 
-  const activePerfs = perforations.filter((p) => {
+  const parentPerfs = perforations.filter(
+    (p) => !isItemOnSidetrack(p.branch, model.sidetrack)
+  );
+  const activePerfs = parentPerfs.filter((p) => {
     const pal = getPerfStatusPalette(p.status);
     return !pal.isIsolated && !pal.isCemented;
   });
-  const perfPool = activePerfs.length > 0 ? activePerfs : perforations;
+  const perfPool = activePerfs.length > 0 ? activePerfs : parentPerfs;
   const topPerfFt =
     perfPool.length > 0 ? Math.min(...perfPool.map((p) => p.fromFt)) : null;
-  const espSubmergenceFt = topPerfFt !== null ? topPerfFt - eotFt : null;
+  // Use pump intake depth (top of ESP/PCP/SRP or PSN for Pump-Specs SRP) when an artificial lift pump is present, else EOT
+  const standoffRefDepthFt =
+    espRow?.topDepthFt ??
+    pcpRow?.topDepthFt ??
+    srpRow?.topDepthFt ??
+    pumpSpecsSrp?.targetPsn.topDepthFt ??
+    eotFt;
+  const espSubmergenceFt =
+    topPerfFt !== null ? Number((topPerfFt - standoffRefDepthFt).toFixed(2)) : null;
 
   const isAeb6Well = /^aeb\s*#?\s*6$/i.test((model.header.well || '').trim());
   const resolvedLatitude =
@@ -1561,6 +1577,66 @@ export function computeCompletionModel(model: CompletionModel): ComputedCompleti
     activeLiftType,
     espClearanceIn,
     espSubmergenceFt,
+  };
+}
+
+/**
+ * Safely merges a persisted or imported CompletionModel with current blank defaults
+ * so older local/cloud/JSON records never crash on newly added schema fields.
+ */
+export function sanitizeCompletionModel(raw: unknown): CompletionModel | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<CompletionModel> & Record<string, unknown>;
+  if (
+    !parsed.header ||
+    typeof parsed.header !== 'object' ||
+    !Array.isArray(parsed.tubing) ||
+    !Array.isArray(parsed.casings)
+  ) {
+    return null;
+  }
+  const blank = createBlankCompletionModel();
+  const sanitizedPumpSpecs: EditablePumpSpecs =
+    parsed.pumpSpecs && typeof parsed.pumpSpecs === 'object'
+      ? {
+          ...blank.pumpSpecs,
+          ...parsed.pumpSpecs,
+          rows: Array.isArray(parsed.pumpSpecs.rows) ? parsed.pumpSpecs.rows : [],
+        }
+      : blank.pumpSpecs;
+
+  return {
+    header: {
+      ...blank.header,
+      ...parsed.header,
+    },
+    labels: {
+      ...blank.labels!,
+      ...(parsed.labels && typeof parsed.labels === 'object' ? parsed.labels : {}),
+    },
+    tubing: parsed.tubing,
+    casings: parsed.casings,
+    openHoles: Array.isArray(parsed.openHoles) ? parsed.openHoles : blank.openHoles,
+    perforations: Array.isArray(parsed.perforations) ? parsed.perforations : [],
+    barriers: Array.isArray(parsed.barriers) ? parsed.barriers : [],
+    survey: Array.isArray(parsed.survey) ? parsed.survey : blank.survey,
+    vsAzimuthMode: parsed.vsAzimuthMode === 'manual' ? 'manual' : 'auto',
+    vsAzimuthDeg: Number.isFinite(Number(parsed.vsAzimuthDeg))
+      ? Number(parsed.vsAzimuthDeg)
+      : blank.vsAzimuthDeg,
+    pumpSpecs: sanitizedPumpSpecs,
+    calloutOverrides:
+      parsed.calloutOverrides && typeof parsed.calloutOverrides === 'object'
+        ? parsed.calloutOverrides
+        : undefined,
+    sidetrack:
+      parsed.sidetrack && typeof parsed.sidetrack === 'object'
+        ? {
+            ...parsed.sidetrack,
+            survey: Array.isArray(parsed.sidetrack.survey) ? parsed.sidetrack.survey : [],
+            casings: Array.isArray(parsed.sidetrack.casings) ? parsed.sidetrack.casings : [],
+          }
+        : undefined,
   };
 }
 

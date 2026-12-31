@@ -330,7 +330,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
     // and seat at a PSN — never added as a tubing tally row!
     if (kind === 'srp') {
       activateSrpTemplate();
-      setActiveTab('pump_specs');
+      selectTab('pump_specs');
       return;
     }
 
@@ -341,6 +341,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
       joints: sized.joints,
       description: sized.description,
       minId: sized.minId,
+      driftId: sized.driftId,
       maxOd: sized.maxOd,
       lengthFt: sized.lengthFt,
       kind,
@@ -760,7 +761,11 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
     } else {
       nextTop = prodCsg ? prodCsg.shoeDepthFt : 0;
       nextBot = Math.max(nextTop + 800, model.header.tdMdFt);
-      nextSize = suggestBitSizeBelowCasing(prodOd > 0 ? prodOd : 7);
+      const prodDrift = prodCsg ? parseFloat(prodCsg.driftIdIn) : NaN;
+      nextSize = suggestBitSizeBelowCasing(
+        prodOd > 0 ? prodOd : 7,
+        Number.isFinite(prodDrift) && prodDrift > 0 ? prodDrift : undefined
+      );
     }
 
     const newRow: EditableOpenHoleRow = {
@@ -1040,6 +1045,46 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 </div>
               </div>
 
+              {/* Company, Document Title & Target Formation */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Company / Operator
+                  </label>
+                  <input
+                    type="text"
+                    value={model.header.company ?? ''}
+                    onChange={(e) => updateHeader('company', e.target.value)}
+                    placeholder="e.g. El Hamra Oil Company"
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Sketch / Document Title
+                  </label>
+                  <input
+                    type="text"
+                    value={model.header.title ?? ''}
+                    onChange={(e) => updateHeader('title', e.target.value)}
+                    placeholder="Proposed Wellbore Sketch"
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Target Formation
+                  </label>
+                  <input
+                    type="text"
+                    value={model.header.targetFormation ?? ''}
+                    onChange={(e) => updateHeader('targetFormation', e.target.value)}
+                    placeholder="e.g. Alamein Dolomite / Bahariya"
+                    className={inputBase}
+                  />
+                </div>
+              </div>
+
               {/* Essential Datum, Hole Depths & Fluid Density */}
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                 <div>
@@ -1085,8 +1130,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   </label>
                   <input
                     type="number"
+                    min="0"
                     value={model.header.pbtdFt}
-                    onChange={(e) => updateHeader('pbtdFt', Number(e.target.value) || 0)}
+                    onChange={(e) => updateHeader('pbtdFt', Math.max(0, Number(e.target.value) || 0))}
                     className={`${inputBase} font-mono tabular-nums font-semibold`}
                   />
                 </div>
@@ -1096,8 +1142,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   </label>
                   <input
                     type="number"
+                    min="0"
                     value={model.header.tdMdFt}
-                    onChange={(e) => updateHeader('tdMdFt', Number(e.target.value) || 0)}
+                    onChange={(e) => updateHeader('tdMdFt', Math.max(0, Number(e.target.value) || 0))}
                     className={`${inputBase} font-mono tabular-nums font-semibold`}
                   />
                 </div>
@@ -1108,8 +1155,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     <input
                       type="number"
+                      min="0"
                       value={model.header.tdTvdFt}
-                      onChange={(e) => updateHeader('tdTvdFt', Number(e.target.value) || 0)}
+                      onChange={(e) => updateHeader('tdTvdFt', Math.max(0, Number(e.target.value) || 0))}
                       title="Total Vertical Depth (ft TVD)"
                       className={`${inputBase} font-mono tabular-nums`}
                     />
@@ -1135,16 +1183,56 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     value={model.header.fluidDensityPpg ?? 9.5}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      updateHeader(
-                        'fluidDensityPpg',
-                        Number.isFinite(val) && val > 0 ? val : 9.5
-                      );
+                      updateHeader('fluidDensityPpg', Number.isFinite(val) ? val : 9.5);
                     }}
-                    title="Completion / Kill Fluid Density (ppg) used for TVD hydrostatic pressure and buoyancy factor"
+                    onBlur={(e) => {
+                      const val = Number(e.target.value);
+                      const clamped = Number.isFinite(val) && val > 0
+                        ? Number(Math.min(22, Math.max(6, val)).toFixed(2))
+                        : 9.5;
+                      updateHeader('fluidDensityPpg', clamped);
+                    }}
+                    title="Completion / Kill Fluid Density (6–22 ppg) used for TVD hydrostatic pressure and buoyancy factor"
                     className={`${inputBase} font-mono tabular-nums`}
                   />
                 </div>
               </div>
+
+              {(() => {
+                const headerWarnings: string[] = [];
+                if (model.header.tdTvdFt > model.header.tdMdFt && model.header.tdMdFt > 0) {
+                  headerWarnings.push(
+                    `TD TVD (${model.header.tdTvdFt.toLocaleString()}') cannot exceed TD MD (${model.header.tdMdFt.toLocaleString()}').`
+                  );
+                }
+                if (model.header.pbtdFt > model.header.tdMdFt && model.header.tdMdFt > 0) {
+                  headerWarnings.push(
+                    `PBTD (${model.header.pbtdFt.toLocaleString()}') exceeds TD MD (${model.header.tdMdFt.toLocaleString()}').`
+                  );
+                }
+                if (model.header.kbFt < model.header.glFt) {
+                  headerWarnings.push(
+                    `KB (${model.header.kbFt}') is below GL (${model.header.glFt}'). Verify rig elevation.`
+                  );
+                }
+                const fw = model.header.fluidDensityPpg ?? 9.5;
+                if (fw < 6 || fw > 22) {
+                  headerWarnings.push(
+                    `Fluid Wt (${fw} ppg) is outside standard 6–22 ppg range and will be clamped to ${Math.min(22, Math.max(6, fw))} ppg on blur.`
+                  );
+                }
+                if (headerWarnings.length === 0) return null;
+                return (
+                  <div className="flex items-start gap-2 px-3 py-2 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      {headerWarnings.map((w, i) => (
+                        <div key={i}>{w}</div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Collapsible Document Control / Sign-Off Accordion (Collapsed by default) */}
               <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
@@ -1293,14 +1381,18 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                         <span>Shoe (ft):</span>
                         <input
                           type="number"
+                          min="0"
                           value={pendingCasingShoeFt}
-                          onChange={(e) => setPendingCasingShoeFt(Math.max(50, Number(e.target.value) || 0))}
+                          onChange={(e) => setPendingCasingShoeFt(Math.max(0, Number(e.target.value) || 0))}
+                          onBlur={() => {
+                            if (pendingCasingShoeFt < 50) setPendingCasingShoeFt(50);
+                          }}
                           className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
                         />
                       </label>
                       <button
                         type="button"
-                        onClick={() => addCasingFromSpec(spec.id, 'surface', 0, pendingCasingShoeFt)}
+                        onClick={() => addCasingFromSpec(spec.id, 'surface', 0, Math.max(50, pendingCasingShoeFt))}
                         className="px-3 py-1.5 text-xs font-semibold rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 cursor-pointer whitespace-nowrap"
                       >
                         Run to Surface (Full Casing)
@@ -1310,6 +1402,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           <span>TOL (ft):</span>
                           <input
                             type="number"
+                            min="0"
                             value={pendingLinerTolFt}
                             onChange={(e) => setPendingLinerTolFt(Math.max(0, Number(e.target.value) || 0))}
                             className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-teal-400 dark:border-teal-700 rounded"
@@ -1317,7 +1410,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                         </label>
                         <button
                           type="button"
-                          onClick={() => addCasingFromSpec(spec.id, 'liner', pendingLinerTolFt, pendingCasingShoeFt)}
+                          onClick={() => addCasingFromSpec(spec.id, 'liner', pendingLinerTolFt, Math.max(50, pendingCasingShoeFt))}
                           className="px-3 py-1.5 text-xs font-semibold rounded bg-teal-700 hover:bg-teal-800 text-white cursor-pointer whitespace-nowrap"
                         >
                           Hang as Liner (TOL)
@@ -1414,11 +1507,12 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
+                                min="0"
                                 step="0.5"
                                 value={csg.weightPpf}
                                 onChange={(e) =>
                                   updateCasingRow(csg.id, {
-                                    weightPpf: Number(e.target.value) || 0,
+                                    weightPpf: Math.max(0, Number(e.target.value) || 0),
                                   })
                                 }
                                 className={`${inputBase} font-mono text-right`}
@@ -1473,14 +1567,24 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                     }}
                                     title="Top of Liner (TOL) depth in ft MD"
                                     placeholder="TOL ft"
-                                    className={`${inputBase} font-mono text-right tabular-nums w-20 border-teal-400 dark:border-teal-700`}
+                                    className={`${inputBase} font-mono text-right tabular-nums w-20 ${
+                                      runInfo.topDepthFt >= csg.shoeDepthFt
+                                        ? 'border-rose-500 dark:border-rose-500 bg-rose-50/60 dark:bg-rose-950/30'
+                                        : 'border-teal-400 dark:border-teal-700'
+                                    }`}
                                   />
                                 )}
                               </div>
+                              {runInfo.isLiner && runInfo.topDepthFt >= csg.shoeDepthFt && (
+                                <div className="mt-1 text-[10px] font-medium text-rose-700 dark:text-rose-400">
+                                  TOL must be shallower than Shoe MD
+                                </div>
+                              )}
                             </td>
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
+                                min="0"
                                 value={csg.shoeDepthFt}
                                 onChange={(e) =>
                                   updateCasingRow(csg.id, {
@@ -1561,6 +1665,11 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                       </tr>
                     ) : (
                       computed.openHoles.map((oh) => {
+                        const rawOh =
+                          (model.openHoles ?? []).find((r) => r.id === oh.id) ?? oh;
+                        const ohTopRaw = rawOh.topDepthFt;
+                        const ohBotRaw = rawOh.bottomDepthFt;
+                        const hasInvalidOhInterval = ohTopRaw >= ohBotRaw;
                         const ohDia = parseFractionInches(oh.size);
                         // Check if this open hole overlaps any casing whose OD >= open hole diameter (physically impossible!)
                         const overlappingCasings = computed.casings.filter((csg) => {
@@ -1591,7 +1700,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           <tr
                             key={oh.id}
                             className={
-                              hasOverlapConflict
+                              hasOverlapConflict || hasInvalidOhInterval
                                 ? 'bg-amber-50/80 dark:bg-amber-950/30'
                                 : undefined
                             }
@@ -1644,11 +1753,18 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                   </button>
                                 </div>
                               )}
+                              {hasInvalidOhInterval && (
+                                <div className="mt-1 flex items-center gap-1 text-[10px] font-medium text-rose-700 dark:text-rose-400">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>Open Hole Bottom must be deeper than Top</span>
+                                </div>
+                              )}
                             </td>
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
-                                value={oh.topDepthFt}
+                                min="0"
+                                value={ohTopRaw}
                                 onChange={(e) =>
                                   updateOpenHoleRow(oh.id, {
                                     topDepthFt: Math.max(0, Number(e.target.value) || 0),
@@ -1660,13 +1776,16 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
-                                value={oh.bottomDepthFt}
+                                min="0"
+                                value={ohBotRaw}
                                 onChange={(e) =>
                                   updateOpenHoleRow(oh.id, {
                                     bottomDepthFt: Math.max(0, Number(e.target.value) || 0),
                                   })
                                 }
-                                className={`${inputBase} font-mono text-right tabular-nums font-semibold`}
+                                className={`${inputBase} font-mono text-right tabular-nums font-semibold ${
+                                  hasInvalidOhInterval ? 'border-rose-500 dark:border-rose-500' : ''
+                                }`}
                               />
                             </td>
                             <td className="py-1.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
@@ -1773,26 +1892,37 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
+                                min="0"
                                 value={perf.fromFt}
                                 onChange={(e) =>
                                   updatePerfRow(perf.id, {
                                     fromFt: Math.max(0, Number(e.target.value) || 0),
                                   })
                                 }
-                                className={`${inputBase} font-mono text-right tabular-nums`}
+                                className={`${inputBase} font-mono text-right tabular-nums ${
+                                  perf.fromFt >= perf.toFt ? 'border-rose-500 dark:border-rose-500' : ''
+                                }`}
                               />
                             </td>
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
+                                min="0"
                                 value={perf.toFt}
                                 onChange={(e) =>
                                   updatePerfRow(perf.id, {
                                     toFt: Math.max(0, Number(e.target.value) || 0),
                                   })
                                 }
-                                className={`${inputBase} font-mono text-right tabular-nums`}
+                                className={`${inputBase} font-mono text-right tabular-nums ${
+                                  perf.fromFt >= perf.toFt ? 'border-rose-500 dark:border-rose-500' : ''
+                                }`}
                               />
+                              {perf.fromFt >= perf.toFt && (
+                                <div className="mt-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-400">
+                                  To &gt; From
+                                </div>
+                              )}
                             </td>
                             <td
                               className="py-1.5 px-2 text-right font-mono font-semibold"
@@ -2000,26 +2130,41 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
+                                min="0"
                                 value={bar.topDepthFt}
                                 onChange={(e) =>
                                   updateBarrierRow(bar.id, {
                                     topDepthFt: Math.max(0, Number(e.target.value) || 0),
                                   })
                                 }
-                                className={`${inputBase} font-mono text-right tabular-nums`}
+                                className={`${inputBase} font-mono text-right tabular-nums ${
+                                  bar.bottomDepthFt > 0 && bar.topDepthFt >= bar.bottomDepthFt
+                                    ? 'border-rose-500 dark:border-rose-500'
+                                    : ''
+                                }`}
                               />
                             </td>
                             <td className="py-1.5 px-2">
                               <input
                                 type="number"
+                                min="0"
                                 value={bar.bottomDepthFt}
                                 onChange={(e) =>
                                   updateBarrierRow(bar.id, {
                                     bottomDepthFt: Math.max(0, Number(e.target.value) || 0),
                                   })
                                 }
-                                className={`${inputBase} font-mono text-right tabular-nums`}
+                                className={`${inputBase} font-mono text-right tabular-nums ${
+                                  bar.bottomDepthFt > 0 && bar.topDepthFt >= bar.bottomDepthFt
+                                    ? 'border-rose-500 dark:border-rose-500'
+                                    : ''
+                                }`}
                               />
+                              {bar.bottomDepthFt > 0 && bar.topDepthFt >= bar.bottomDepthFt && (
+                                <div className="mt-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-400">
+                                  Bottom &gt; Top
+                                </div>
+                              )}
                             </td>
                             <td className="py-1.5 px-2">
                               <input
@@ -2373,7 +2518,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                   const nextKind = e.target.value as TubingComponentKind;
                                   if (nextKind === 'srp') {
                                     activateSrpTemplate();
-                                    setActiveTab('pump_specs');
+                                    selectTab('pump_specs');
                                     return;
                                   }
                                   const sized = buildSizedEquipmentFromCatalog(
@@ -2811,7 +2956,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                     value={row.topSubToTopSlipsFt ?? ''}
                                     onChange={(e) =>
                                       updateTubingRow(row.id, {
-                                        topSubToTopSlipsFt: e.target.value ? Number(e.target.value) : undefined,
+                                        topSubToTopSlipsFt: e.target.value
+                                          ? Math.max(0, Number(e.target.value) || 0)
+                                          : undefined,
                                       })
                                     }
                                     placeholder={`${pInfo.topSubToTopSlipsFt}`}
@@ -2830,7 +2977,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                       value={row.topSubToMidElementFt ?? ''}
                                       onChange={(e) =>
                                         updateTubingRow(row.id, {
-                                          topSubToMidElementFt: e.target.value ? Number(e.target.value) : undefined,
+                                          topSubToMidElementFt: e.target.value
+                                            ? Math.max(0, Number(e.target.value) || 0)
+                                            : undefined,
                                         })
                                       }
                                       placeholder={`${pInfo.topSubToMidElementFt ?? ''}`}
@@ -2849,7 +2998,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                     value={row.topSubToLowerSlipsFt ?? ''}
                                     onChange={(e) =>
                                       updateTubingRow(row.id, {
-                                        topSubToLowerSlipsFt: e.target.value ? Number(e.target.value) : undefined,
+                                        topSubToLowerSlipsFt: e.target.value
+                                          ? Math.max(0, Number(e.target.value) || 0)
+                                          : undefined,
                                       })
                                     }
                                     placeholder={`${pInfo.topSubToLowerSlipsFt}`}
@@ -2932,70 +3083,137 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           );
                         })()}
                       </td>
-                      <td className="py-1.5 px-2">
-                        <input
-                          type="text"
-                          value={row.minId}
-                          disabled={row.kind === 'datum'}
-                          onChange={(e) => updateTubingRow(row.id, { minId: e.target.value })}
-                          className={`${inputBase} font-mono text-right disabled:opacity-60`}
-                        />
-                      </td>
-                      <td className="py-1.5 px-2">
-                        <input
-                          type="text"
-                          value={row.driftId ?? ''}
-                          placeholder={resolveToolDriftIdIn(row)}
-                          disabled={row.kind === 'datum' || row.kind === 'esp' || row.kind === 'bull_plug'}
-                          onChange={(e) => updateTubingRow(row.id, { driftId: e.target.value })}
-                          title={
-                            row.kind === 'psn'
-                              ? 'PSN seating bore / drift pass-through ID (in)'
-                              : row.kind === 'nipple'
-                              ? 'Landing nipple seal-bore / no-go drift ID (in)'
-                              : 'API 5CT / tool drift diameter (in) — leave blank to auto-calculate'
-                          }
-                          className={`${inputBase} font-mono font-bold text-right text-amber-900 dark:text-amber-300 bg-amber-50/40 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/60 placeholder:text-amber-700/75 dark:placeholder:text-amber-400/70 disabled:opacity-50 disabled:bg-transparent`}
-                        />
-                      </td>
-                      <td className="py-1.5 px-2">
-                        <input
-                          type="text"
-                          value={row.maxOd}
-                          disabled={row.kind === 'datum'}
-                          onChange={(e) => updateTubingRow(row.id, { maxOd: e.target.value })}
-                          className={`${inputBase} font-mono text-right disabled:opacity-60`}
-                        />
-                      </td>
-                      <td className="py-1.5 px-2">
-                        {row.kind === 'esp' && computed.espLengthAutoLinked ? (
-                          <button
-                            type="button"
-                            onClick={() => selectTab('pump_specs')}
-                            title="Auto-linked to Step 4 Pump Specs total — click to edit components"
-                            className="w-full px-2 py-1 text-xs font-mono text-right tabular-nums font-bold bg-blue-50 dark:bg-blue-950/50 border border-blue-300 dark:border-blue-700 rounded text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer"
-                          >
-                            {row.lengthFt.toFixed(2)} ↗
-                          </button>
-                        ) : (
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={row.lengthFt}
-                            onChange={(e) =>
-                              updateTubingRow(row.id, {
-                                lengthFt: Math.max(0, Number(e.target.value) || 0),
-                              })
-                            }
-                            title={
-                              row.kind === 'datum'
-                                ? 'RKB height above ground — editable to any value (syncs KB & all depths)'
-                                : undefined
-                            }
-                            className={`${inputBase} font-mono text-right tabular-nums`}
-                          />
-                        )}
-                      </td>
+                      {(() => {
+                        const idNum = parseFloat(row.minId);
+                        const driftNum = parseFloat(row.driftId || resolveToolDriftIdIn(row));
+                        const odNum = parseFloat(row.maxOd);
+                        const badDrift =
+                          row.kind !== 'datum' &&
+                          Number.isFinite(idNum) &&
+                          idNum > 0 &&
+                          Number.isFinite(driftNum) &&
+                          driftNum > idNum + 0.001;
+                        const badOd =
+                          row.kind !== 'datum' &&
+                          Number.isFinite(idNum) &&
+                          idNum > 0 &&
+                          Number.isFinite(odNum) &&
+                          odNum > 0 &&
+                          idNum >= odNum;
+                        const jtsNum = row.kind === 'tubing' ? parseFloat(row.joints) : NaN;
+                        const avgJtFt =
+                          row.kind === 'tubing' &&
+                          Number.isFinite(jtsNum) &&
+                          jtsNum > 0 &&
+                          row.lengthFt > 0
+                            ? row.lengthFt / jtsNum
+                            : null;
+                        const oddJointLen =
+                          avgJtFt !== null && (avgJtFt < 20 || avgJtFt > 45);
+                        return (
+                          <>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={row.minId}
+                                disabled={row.kind === 'datum'}
+                                onChange={(e) => updateTubingRow(row.id, { minId: e.target.value })}
+                                className={`${inputBase} font-mono text-right disabled:opacity-60 ${
+                                  badOd ? 'border-rose-500 dark:border-rose-500' : ''
+                                }`}
+                              />
+                              {badOd && (
+                                <div className="mt-0.5 text-[9.5px] font-medium text-rose-700 dark:text-rose-400 text-right">
+                                  ID ≥ OD
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={row.driftId ?? ''}
+                                placeholder={resolveToolDriftIdIn(row)}
+                                disabled={row.kind === 'datum' || row.kind === 'esp' || row.kind === 'bull_plug'}
+                                onChange={(e) => updateTubingRow(row.id, { driftId: e.target.value })}
+                                title={
+                                  row.kind === 'psn'
+                                    ? 'PSN seating bore / drift pass-through ID (in)'
+                                    : row.kind === 'nipple'
+                                    ? 'Landing nipple seal-bore / no-go drift ID (in)'
+                                    : 'API 5CT / tool drift diameter (in) — leave blank to auto-calculate'
+                                }
+                                className={`${inputBase} font-mono font-bold text-right text-amber-900 dark:text-amber-300 bg-amber-50/40 dark:bg-amber-950/20 ${
+                                  badDrift
+                                    ? 'border-rose-500 dark:border-rose-500'
+                                    : 'border-amber-200 dark:border-amber-800/60'
+                                } placeholder:text-amber-700/75 dark:placeholder:text-amber-400/70 disabled:opacity-50 disabled:bg-transparent`}
+                              />
+                              {badDrift && (
+                                <div className="mt-0.5 text-[9.5px] font-medium text-rose-700 dark:text-rose-400 text-right">
+                                  Drift &gt; ID
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                value={row.maxOd}
+                                disabled={row.kind === 'datum'}
+                                onChange={(e) => updateTubingRow(row.id, { maxOd: e.target.value })}
+                                className={`${inputBase} font-mono text-right disabled:opacity-60 ${
+                                  badOd ? 'border-rose-500 dark:border-rose-500' : ''
+                                }`}
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              {row.kind === 'esp' && computed.espLengthAutoLinked ? (
+                                <button
+                                  type="button"
+                                  onClick={() => selectTab('pump_specs')}
+                                  title="Auto-linked to Step 4 Pump Specs total — click to edit components"
+                                  className="w-full px-2 py-1 text-xs font-mono text-right tabular-nums font-bold bg-blue-50 dark:bg-blue-950/50 border border-blue-300 dark:border-blue-700 rounded text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/50 cursor-pointer"
+                                >
+                                  {row.lengthFt.toFixed(2)} ↗
+                                </button>
+                              ) : (
+                                <>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    value={row.lengthFt}
+                                    onChange={(e) =>
+                                      updateTubingRow(row.id, {
+                                        lengthFt: Math.max(0, Number(e.target.value) || 0),
+                                      })
+                                    }
+                                    title={
+                                      row.kind === 'datum'
+                                        ? 'RKB height above ground — editable to any value (syncs KB & all depths)'
+                                        : undefined
+                                    }
+                                    className={`${inputBase} font-mono text-right tabular-nums`}
+                                  />
+                                  {oddJointLen && avgJtFt !== null && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateTubingRow(row.id, {
+                                          joints: String(Math.max(1, Math.round(row.lengthFt / 31))),
+                                        })
+                                      }
+                                      title="Implied ft/jt is outside 20–45 ft. Click to recalculate joints @ 31 ft/jt"
+                                      className="mt-0.5 w-full text-right text-[9.5px] font-mono text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                                    >
+                                      {avgJtFt.toFixed(1)} ft/jt · Sync jts
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </td>
+                          </>
+                        );
+                      })()}
                       <td className="py-1.5 px-2 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
                         {row.topDepthFt.toLocaleString()}&apos;
                       </td>
@@ -3503,10 +3721,12 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                               ? row.unitLengthFt
                               : inferStandardRodLengthFt(row.item, row.lengthFt);
                           const effectiveQty =
-                            row.qty !== undefined && row.qty > 0
-                              ? row.qty
+                            row.qty !== undefined && Number.isFinite(Number(row.qty))
+                              ? Math.max(0, Math.round(Number(row.qty)))
                               : isRodRow && effectiveStdLen > 0 && row.lengthFt > 0
                               ? Math.max(1, Math.round(row.lengthFt / effectiveStdLen))
+                              : row.lengthFt === 0
+                              ? 0
                               : 1;
 
                           return (
@@ -3535,12 +3755,12 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                     <div className="flex items-center gap-1">
                                       <input
                                         type="number"
-                                        min="1"
+                                        min="0"
                                         step="1"
                                         aria-label="Quantity or Number of Rods"
                                         value={effectiveQty}
                                         onChange={(e) => {
-                                          const nextQty = Math.max(1, Math.round(Number(e.target.value) || 1));
+                                          const nextQty = Math.max(0, Math.round(Number(e.target.value) || 0));
                                           updatePumpSpecRow(row.id, {
                                             qty: nextQty,
                                             unitLengthFt: effectiveStdLen,
@@ -3604,23 +3824,27 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                               <td className="py-1.5 px-2">
                                 <input
                                   type="number"
+                                  min="0"
                                   step="0.01"
                                   value={row.lengthFt}
                                   onChange={(e) => {
                                     const nextLen = Math.max(0, Number(e.target.value) || 0);
-                                    if (showRodQtyCols) {
-                                      const nextUnit =
-                                        effectiveQty > 1
-                                          ? Number((nextLen / effectiveQty).toFixed(2))
-                                          : nextLen;
-                                      updatePumpSpecRow(row.id, {
-                                        qty: effectiveQty,
-                                        unitLengthFt: nextUnit > 0 ? nextUnit : effectiveStdLen,
-                                        lengthFt: nextLen,
-                                      });
-                                    } else {
-                                      updatePumpSpecRow(row.id, { lengthFt: nextLen });
-                                    }
+                                    // Never overwrite Std Len (unitLengthFt) when editing total Length directly
+                                    updatePumpSpecRow(row.id, {
+                                      lengthFt: nextLen,
+                                      ...(showRodQtyCols && nextLen === 0 ? { qty: 0 } : {}),
+                                    });
+                                  }}
+                                  onBlur={(e) => {
+                                    if (!showRodQtyCols || !isRodRow || effectiveStdLen <= 0) return;
+                                    const nextLen = Math.max(0, Number(e.target.value) || 0);
+                                    const syncedQty =
+                                      nextLen > 0 ? Math.max(1, Math.round(nextLen / effectiveStdLen)) : 0;
+                                    updatePumpSpecRow(row.id, {
+                                      qty: syncedQty,
+                                      unitLengthFt: effectiveStdLen,
+                                      lengthFt: nextLen,
+                                    });
                                   }}
                                   className={`${inputBase} font-mono text-right tabular-nums font-semibold`}
                                 />
