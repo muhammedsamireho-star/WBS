@@ -25,7 +25,7 @@ jobs:
       - name: Generate WellCraft PNG icons from public/icon.svg
         shell: bash
         run: |
-          npm install --no-save @resvg/resvg-js
+          npm install --no-save --legacy-peer-deps @resvg/resvg-js
           node -e 'const fs=require("fs"),{Resvg}=require("@resvg/resvg-js");const svg=fs.readFileSync("public/icon.svg","utf8");for(const [f,w] of [["public/pwa-512x512.png",512],["public/pwa-maskable-512x512.png",512],["public/pwa-192x192.png",192],["public/apple-touch-icon.png",180]]){fs.writeFileSync(f,new Resvg(svg,{fitTo:{mode:"width",value:w}}).render().asPng());}'
 
       - name: Build production web assets
