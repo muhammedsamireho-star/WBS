@@ -157,7 +157,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
 
   const addStation = () => {
     const last = model.survey[model.survey.length - 1];
-    const nextMd = last ? last.mdFt + 500 : 1000;
+    const nextMd = last ? last.mdFt + 500 : 0;
     const nextInc = last ? last.incDeg : 0;
     const nextAzi = last ? last.aziDeg : 0;
     const nextStations = [
@@ -719,7 +719,17 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                {model.survey.map((st, idx) => {
+                {model.survey.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="py-8 px-4 text-center font-sans text-xs text-slate-400 dark:text-slate-500"
+                    >
+                      No deviation survey stations yet. Paste MD / INC / AZI data on the left, upload a survey file, or click &ldquo;Add Station&rdquo; above.
+                    </td>
+                  </tr>
+                ) : (
+                  model.survey.map((st, idx) => {
                   const comp = trajectory.stations.find((c) => c.id === st.id) ?? trajectory.stations[idx];
                   return (
                     <tr
@@ -798,7 +808,8 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>

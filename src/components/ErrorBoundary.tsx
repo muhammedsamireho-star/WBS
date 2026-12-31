@@ -22,7 +22,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('WBS Design ErrorBoundary caught:', error, info);
+    console.error('WellCraft ErrorBoundary caught:', error, info);
   }
 
   render() {
@@ -31,7 +31,7 @@ export class ErrorBoundary extends React.Component<
         <div className="min-h-screen bg-slate-50 dark:bg-[#0B0E14] flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-3">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              WBS Design encountered an issue
+              WellCraft encountered an issue
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 font-mono break-words">
               {this.state.message}

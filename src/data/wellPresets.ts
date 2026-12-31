@@ -1097,9 +1097,12 @@ export function loadSavedWells(): SavedWellRecord[] {
 
 export function saveWellToStorage(model: CompletionModel): SavedWellRecord[] {
   const existing = loadSavedWells();
-  const name = `${model.header.well} (${model.header.field})`;
+  const wellLabel = model.header.well?.trim() || 'Untitled Well';
+  const fieldLabel = model.header.field?.trim();
+  const name = fieldLabel ? `${wellLabel} (${fieldLabel})` : wellLabel;
+  const slug = wellLabel.toLowerCase().replace(/[^a-z0-9]/g, '') || 'untitled';
   const record: SavedWellRecord = {
-    id: `well-${model.header.well.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now()}`,
+    id: `well-${slug}-${Date.now()}`,
     savedAt: new Date().toISOString(),
     name,
     model,

@@ -127,19 +127,19 @@ export async function buildWellboreWorkbookBuffer(
     views: [{ showGridLines: false }],
     pageSetup: {
       paperSize: 9, // A4
-      orientation: 'landscape',
+      orientation: 'portrait',
       fitToPage: true,
       fitToWidth: 1,
       fitToHeight: 1,
       horizontalCentered: true,
-      verticalCentered: false,
+      verticalCentered: true,
       margins: {
-        left: 0.25,
-        right: 0.25,
-        top: 0.25,
-        bottom: 0.25,
-        header: 0.1,
-        footer: 0.1,
+        left: 0.15,
+        right: 0.15,
+        top: 0.15,
+        bottom: 0.15,
+        header: 0.05,
+        footer: 0.05,
       },
     },
   });
@@ -149,8 +149,8 @@ export async function buildWellboreWorkbookBuffer(
   ws.columns = [
     { key: 'a', width: colAWidth },
     { key: 'b', width: colBWidth },
-    { key: 'c', width: 27.0 },
-    { key: 'd', width: 38.0 },
+    { key: 'c', width: 30.0 },
+    { key: 'd', width: 44.0 },
     { key: 'e', width: 2.5 },
     { key: 'f', width: 12.5 },
     { key: 'g', width: 12.5 },

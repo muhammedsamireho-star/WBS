@@ -17,10 +17,10 @@ export default defineConfig(({command}) => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'WBS Design',
-          short_name: 'WBS Design',
+          name: 'WellCraft',
+          short_name: 'WellCraft',
           description:
-            'WBS Design — Interactive Wellbore Schematic, Completion Design & Directional Survey Engineering Software',
+            'WellCraft — Wellbore & Completion Engineering Suite',
           theme_color: '#0F172A',
           background_color: '#F8FAFC',
           display: 'standalone',

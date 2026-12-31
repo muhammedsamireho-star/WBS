@@ -348,13 +348,14 @@ export function buildWellborePdfDocument(
   };
 
   // Top Header Strip
-  pdf.setFillColor(12, 74, 46); // El Hamra Deep Green
+  pdf.setFillColor(12, 74, 46); // Brand Deep Header Strip
   pdf.rect(marginX, y, contentW, 14, 'F');
   pdf.setTextColor(255, 255, 255);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(11.5);
+  const wellDisplay = model.header.well?.trim() || 'UNTITLED';
   pdf.text(
-    `WELL ${model.header.well} — COMPLETION & DIRECTIONAL ENGINEERING REPORT`,
+    `WELL ${wellDisplay} — COMPLETION & DIRECTIONAL ENGINEERING REPORT`,
     marginX + 4,
     y + 6.2
   );
@@ -365,9 +366,15 @@ export function buildWellborePdfDocument(
     model.header.latitude || model.header.longitude
       ? ` · Lat ${model.header.latitude || '—'} / Long ${model.header.longitude || '—'}`
       : '';
-  const companyDisplay = model.header.company?.trim() || 'El Hamra Oil Company';
+  const companyDisplay = model.header.company?.trim() || 'WellCraft';
+  const headerSubParts = [
+    companyDisplay,
+    model.header.field?.trim() || null,
+    model.header.rig?.trim() ? `Rig ${model.header.rig.trim()}` : null,
+    `Lift: ${model.activeLiftType}`,
+  ].filter(Boolean);
   pdf.text(
-    `${companyDisplay} · ${model.header.field} · Rig ${model.header.rig} · Lift: ${model.activeLiftType}${coordPart}`,
+    `${headerSubParts.join(' · ')}${coordPart}`,
     marginX + 4,
     y + 11.2
   );
@@ -642,7 +649,7 @@ export function buildWellborePdfDocument(
     );
   }
 
-  // WBS Design Executive Pump Specifications Table
+  // WellCraft Executive Pump Specifications Table
   if (model.pumpSpecs && model.pumpSpecs.enabled && model.pumpSpecs.rows.length > 0) {
     ensureSpace(22);
     const hdrHex = (model.pumpSpecs.headerBgHex || '0F172A').replace('#', '').toUpperCase();
@@ -749,8 +756,14 @@ export function buildWellborePdfDocument(
     pdf.setPage(p);
     pdf.setFontSize(7.2);
     pdf.setTextColor(100, 116, 139);
+    const footerParts = [
+      companyDisplay,
+      model.header.well?.trim() ? `Well ${model.header.well.trim()}` : null,
+      companyDisplay !== 'WellCraft' ? 'WellCraft' : null,
+      `Page ${p} of ${pageCount}`,
+    ].filter(Boolean);
     pdf.text(
-      `${model.header.company} · Well ${model.header.well} · WBS Design · Page ${p} of ${pageCount}`,
+      footerParts.join(' · '),
       pageW / 2,
       pageH - 4,
       { align: 'center' }
@@ -1299,7 +1312,7 @@ export function buildWellboreWordDocument(
     );
   }
 
-  // WBS Design Executive Pump Specifications Table (Word .docx)
+  // WellCraft Executive Pump Specifications Table (Word .docx)
   if (model.pumpSpecs && model.pumpSpecs.enabled && model.pumpSpecs.rows.length > 0) {
     children.push(
       makeSectionHeading(
@@ -1480,11 +1493,13 @@ export function buildWellboreWordDocument(
     );
   }
 
-  const companyLabel = model.header.company?.trim() || 'El Hamra Oil Company';
+  const companyLabel = model.header.company?.trim() || 'WellCraft';
+  const wellLabel = model.header.well?.trim() || 'Untitled';
+  const fieldSuffix = model.header.field?.trim() ? ` (${model.header.field.trim()})` : '';
   return new Document({
-    creator: `${companyLabel} — Completion Engineering Suite`,
-    title: `Well ${model.header.well} Completion & Wellbore Report`,
-    description: `Proposed wellbore schematic, completion string, barriers, perforations, and deviation survey for Well ${model.header.well}`,
+    creator: `${companyLabel} — WellCraft Wellbore & Completion Engineering Suite`,
+    title: `Well ${wellLabel} Completion & Wellbore Report`,
+    description: `Proposed wellbore schematic, completion string, barriers, perforations, and deviation survey for Well ${wellLabel}`,
     sections: [
       {
         properties: {
@@ -1499,7 +1514,7 @@ export function buildWellboreWordDocument(
                 alignment: AlignmentType.RIGHT,
                 children: [
                   new TextRun({
-                    text: `${companyLabel}  ·  Well ${model.header.well} (${model.header.field})`,
+                    text: `${companyLabel}  ·  Well ${wellLabel}${fieldSuffix}`,
                     color: '64748B',
                     size: 15,
                     font: 'Calibri',

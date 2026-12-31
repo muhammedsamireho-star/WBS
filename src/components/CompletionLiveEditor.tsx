@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -9,8 +9,10 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
+  RotateCcw,
   Save,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   BARRIER_LIBRARY,
@@ -75,29 +77,84 @@ import { DeviationSurveyEditor } from './DeviationSurveyEditor';
 export type EditorTab = 'survey' | 'well' | 'equipment' | 'pump_specs';
 
 // Precomputed static catalog buckets hoisted outside React render loops for smooth typing performance
-const GIANT_PACKERS = STANDARD_PACKER_CATALOG.filter((p) =>
-  (p.vendor ?? '').toLowerCase().includes('giant')
-);
-const ESP_BYPASS_PACKERS = STANDARD_PACKER_CATALOG.filter(
-  (p) => p.packerProfile === 'esp_bypass'
-);
-const BH_PACKERS = STANDARD_PACKER_CATALOG.filter(
-  (p) => p.vendor === 'Baker Hughes' && p.packerProfile !== 'esp_bypass'
-);
-const HAL_PACKERS = STANDARD_PACKER_CATALOG.filter(
-  (p) => p.vendor === 'Halliburton' && p.packerProfile !== 'esp_bypass'
-);
-const SLB_PACKERS = STANDARD_PACKER_CATALOG.filter(
-  (p) => p.vendor === 'SLB' && p.packerProfile !== 'esp_bypass'
-);
-const WFT_PACKERS = STANDARD_PACKER_CATALOG.filter(
-  (p) => p.vendor === 'Weatherford' && p.packerProfile !== 'esp_bypass'
-);
-const API_PACKERS = STANDARD_PACKER_CATALOG.filter(
-  (p) =>
-    (p.vendor ?? 'API 11D1 Standard') === 'API 11D1 Standard' &&
-    p.packerProfile !== 'esp_bypass'
-);
+const PACKER_VENDOR_ORDER = [
+  'SLB',
+  'Halliburton',
+  'Baker Hughes',
+  'Weatherford',
+  'D&L Oil Tools',
+  'NOV',
+  'TAQA',
+  'Oilserv',
+  'Forum',
+];
+
+const PACKER_OPTGROUPS_PRECOMPUTED: { label: string; items: typeof STANDARD_PACKER_CATALOG }[] = (() => {
+  const groups: { label: string; items: typeof STANDARD_PACKER_CATALOG }[] = [];
+  const giantPackers = STANDARD_PACKER_CATALOG.filter((p) =>
+    (p.vendor ?? '').toLowerCase().includes('giant')
+  );
+  if (giantPackers.length > 0) {
+    groups.push({ label: 'Giant Oil Tools', items: giantPackers });
+  }
+  const espBypassPackers = STANDARD_PACKER_CATALOG.filter(
+    (p) => p.packerProfile === 'esp_bypass'
+  );
+  if (espBypassPackers.length > 0) {
+    groups.push({ label: 'ESP Feed-Through / Bypass Packers', items: espBypassPackers });
+  }
+
+  const remainingByVendor = new Map<string, typeof STANDARD_PACKER_CATALOG>();
+  for (const p of STANDARD_PACKER_CATALOG) {
+    const v = p.vendor ?? 'API 11D1 Standard';
+    if (v.toLowerCase().includes('giant') || p.packerProfile === 'esp_bypass') continue;
+    const bucket = remainingByVendor.get(v) ?? [];
+    bucket.push(p);
+    remainingByVendor.set(v, bucket);
+  }
+
+  const orderedVendors = Array.from(remainingByVendor.keys()).sort((a, b) => {
+    if (a === 'API 11D1 Standard') return 1;
+    if (b === 'API 11D1 Standard') return -1;
+    const ia = PACKER_VENDOR_ORDER.indexOf(a);
+    const ib = PACKER_VENDOR_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+
+  for (const v of orderedVendors) {
+    const items = remainingByVendor.get(v);
+    if (items && items.length > 0) {
+      groups.push({
+        label: v === 'SLB' ? 'SLB (Schlumberger)' : v === 'API 11D1 Standard' ? 'API 11D1 Standard Packers' : v,
+        items,
+      });
+    }
+  }
+  return groups;
+})();
+
+const TOOL_VENDOR_ORDER = [
+  'Giant Oil Tools',
+  'SLB',
+  'Halliburton',
+  'Baker Hughes',
+  'Weatherford',
+  'D&L Oil Tools',
+  'NOV',
+  'TAQA',
+  'Oilserv',
+  'Forum',
+  'Alkhorayef',
+  'Summit ESP',
+  'Borets',
+  'Novomet',
+  'Lufkin',
+  'Kudu',
+  'PCM',
+];
 const HANGER_GROUPS_PRECOMPUTED = Array.from(
   new Set(STANDARD_HANGER_CATALOG.map((h) => h.group ?? 'API 6A Tubing Hangers'))
 ).map((grp) => ({
@@ -133,6 +190,9 @@ interface CompletionLiveEditorProps {
   initialTab?: EditorTab;
   requestedTab?: { tab: EditorTab; nonce: number } | null;
   selectedElement?: SelectedSketchElement | null;
+  customLogoUrl?: string | null;
+  onUploadLogo?: (file: File) => void;
+  onResetLogo?: () => void;
 }
 
 const TOOL_CATEGORY_GROUPS: {
@@ -159,7 +219,11 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
   initialTab = 'survey',
   requestedTab = null,
   selectedElement = null,
+  customLogoUrl = null,
+  onUploadLogo,
+  onResetLogo,
 }) => {
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeTab, setActiveTab] = useState<EditorTab>(initialTab);
   const [showDocControl, setShowDocControl] = useState<boolean>(false);
   const [selectedToolSize, setSelectedToolSize] = useState<string>('3-1/2"');
@@ -1051,13 +1115,57 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Company / Operator
                   </label>
-                  <input
-                    type="text"
-                    value={model.header.company ?? ''}
-                    onChange={(e) => updateHeader('company', e.target.value)}
-                    placeholder="e.g. El Hamra Oil Company"
-                    className={inputBase}
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={model.header.company ?? ''}
+                      onChange={(e) => updateHeader('company', e.target.value)}
+                      placeholder="e.g. Operator / Oil Company"
+                      className={`${inputBase} flex-1 min-w-0`}
+                    />
+                    {onUploadLogo && (
+                      <>
+                        <input
+                          ref={logoFileInputRef}
+                          type="file"
+                          accept=".png,.jpg,.jpeg,.svg,image/png,image/jpeg,image/svg+xml"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) onUploadLogo(file);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                        {customLogoUrl && (
+                          <img
+                            src={customLogoUrl}
+                            alt="Company Logo"
+                            className="w-6 h-6 rounded border border-slate-200 dark:border-slate-700 object-contain bg-white p-0.5 shrink-0"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => logoFileInputRef.current?.click()}
+                          title="Upload operator logo (PNG, JPG, or SVG) for Live Sketch, Excel, PDF & Word"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3 text-teal-700 dark:text-teal-400" />
+                          <span>Upload Logo</span>
+                        </button>
+                        {customLogoUrl && onResetLogo && (
+                          <button
+                            type="button"
+                            onClick={onResetLogo}
+                            title="Reset to default WellCraft emblem"
+                            className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reset</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1079,7 +1187,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     type="text"
                     value={model.header.targetFormation ?? ''}
                     onChange={(e) => updateHeader('targetFormation', e.target.value)}
-                    placeholder="e.g. Alamein Dolomite / Bahariya"
+                    placeholder="e.g. Target Reservoir / Formation"
                     className={inputBase}
                   />
                 </div>
@@ -1093,8 +1201,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   </label>
                   <input
                     type="number"
-                    value={model.header.kbFt}
+                    value={model.header.kbFt || ''}
                     onChange={(e) => updateHeader('kbFt', Number(e.target.value) || 0)}
+                    placeholder="e.g. 378"
                     className={`${inputBase} font-mono tabular-nums font-semibold`}
                   />
                 </div>
@@ -1104,8 +1213,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   </label>
                   <input
                     type="number"
-                    value={model.header.glFt}
+                    value={model.header.glFt || ''}
                     onChange={(e) => updateHeader('glFt', Number(e.target.value) || 0)}
+                    placeholder="e.g. 348"
                     className={`${inputBase} font-mono tabular-nums font-semibold`}
                   />
                 </div>
@@ -1117,10 +1227,11 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     type="number"
                     step="0.1"
                     min="0"
-                    value={computed.header.rkbFt}
+                    value={computed.header.rkbFt || ''}
                     onChange={(e) =>
                       updateHeader('rkbFt', Math.max(0, Number(e.target.value) || 0))
                     }
+                    placeholder="Auto"
                     className={`${inputBase} font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-400 border-teal-300 dark:border-teal-800`}
                   />
                 </div>
@@ -1131,8 +1242,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   <input
                     type="number"
                     min="0"
-                    value={model.header.pbtdFt}
+                    value={model.header.pbtdFt || ''}
                     onChange={(e) => updateHeader('pbtdFt', Math.max(0, Number(e.target.value) || 0))}
+                    placeholder="e.g. 7500"
                     className={`${inputBase} font-mono tabular-nums font-semibold`}
                   />
                 </div>
@@ -1143,8 +1255,9 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   <input
                     type="number"
                     min="0"
-                    value={model.header.tdMdFt}
+                    value={model.header.tdMdFt || ''}
                     onChange={(e) => updateHeader('tdMdFt', Math.max(0, Number(e.target.value) || 0))}
+                    placeholder="e.g. 8000"
                     className={`${inputBase} font-mono tabular-nums font-semibold`}
                   />
                 </div>
@@ -1156,16 +1269,17 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     <input
                       type="number"
                       min="0"
-                      value={model.header.tdTvdFt}
+                      value={model.header.tdTvdFt || ''}
                       onChange={(e) => updateHeader('tdTvdFt', Math.max(0, Number(e.target.value) || 0))}
+                      placeholder="TVD ft"
                       title="Total Vertical Depth (ft TVD)"
                       className={`${inputBase} font-mono tabular-nums`}
                     />
                     <input
                       type="text"
-                      value={model.header.openHoleSizeIn ?? '8 1/2"'}
+                      value={model.header.openHoleSizeIn ?? ''}
                       onChange={(e) => updateHeader('openHoleSizeIn', e.target.value)}
-                      placeholder='8 1/2"'
+                      placeholder='e.g. 8 1/2"'
                       title="Open Hole Diameter (in)"
                       className={`${inputBase} font-mono`}
                     />
@@ -1659,8 +1773,8 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
                     {computed.openHoles.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-3.5 text-center text-slate-400 text-xs">
-                          No open hole sections (cased to TD). Click &ldquo;Add Open Hole&rdquo; above to add an open hole interval.
+                        <td colSpan={6} className="py-4 text-center text-slate-400 dark:text-slate-500 text-xs">
+                          No open hole sections defined. Click &ldquo;Add Open Hole&rdquo; above to add an open hole interval.
                         </td>
                       </tr>
                     ) : (
@@ -2692,24 +2806,37 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                   (p) => p.packerProfile === row.packerProfile
                                 )
                               : undefined;
-                          const giantPackers = GIANT_PACKERS;
-                          const espBypassPackers = ESP_BYPASS_PACKERS;
-                          const bhPackers = BH_PACKERS;
-                          const halPackers = HAL_PACKERS;
-                          const slbPackers = SLB_PACKERS;
-                          const wftPackers = WFT_PACKERS;
-                          const apiPackers = API_PACKERS;
-                          const giantTools = toolSpecs.filter((s) =>
-                            (s.vendor ?? '').toLowerCase().includes('giant')
-                          );
-                          const apiTools = toolSpecs.filter(
-                            (s) => !(s.vendor ?? '').toLowerCase().includes('giant')
-                          );
                           const apiCode =
                             matchedToolSpec?.apiSpec ??
                             matchedHangerSpec?.apiSpec ??
                             matchedPackerSpec?.apiSpec ??
                             getGoverningApiSpecLabel(row.kind);
+                          const toolGroups = (() => {
+                            if (toolSpecs.length === 0) return [];
+                            const map = new Map<string, typeof toolSpecs>();
+                            for (const spec of toolSpecs) {
+                              const grp =
+                                !spec.vendor || spec.vendor === 'API Standard'
+                                  ? `${apiCode} Standard`
+                                  : spec.vendor;
+                              const arr = map.get(grp) ?? [];
+                              arr.push(spec);
+                              map.set(grp, arr);
+                            }
+                            const stdLabel = `${apiCode} Standard`;
+                            return Array.from(map.entries())
+                              .sort(([a], [b]) => {
+                                if (a === stdLabel) return 1;
+                                if (b === stdLabel) return -1;
+                                const ia = TOOL_VENDOR_ORDER.indexOf(a);
+                                const ib = TOOL_VENDOR_ORDER.indexOf(b);
+                                if (ia !== -1 && ib !== -1) return ia - ib;
+                                if (ia !== -1) return -1;
+                                if (ib !== -1) return 1;
+                                return a.localeCompare(b);
+                              })
+                              .map(([label, items]) => ({ label, items }));
+                          })();
 
                           return (
                             <div className="flex flex-col sm:flex-row gap-1">
@@ -2766,92 +2893,43 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                     onChange={(e) => applyStandardPackerSpec(row.id, e.target.value)}
                                     className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
                                   >
-                                    <option value="">Select Packer (Giant · Global · ESP)...</option>
-                                    <optgroup label="Giant Oil Tools">
-                                      {giantPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="ESP Feed-Through / Bypass Packers">
-                                      {espBypassPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="Baker Hughes">
-                                      {bhPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="Halliburton">
-                                      {halPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="SLB (Schlumberger)">
-                                      {slbPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="Weatherford">
-                                      {wftPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                    <optgroup label="API 11D1 Standard Packers">
-                                      {apiPackers.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.label} · Drift {p.driftIdIn}&quot;
-                                        </option>
-                                      ))}
-                                    </optgroup>
+                                    <option value="">Select Packer (Giant · OEMs · ESP)...</option>
+                                    {PACKER_OPTGROUPS_PRECOMPUTED.map((grp) => (
+                                      <optgroup key={grp.label} label={grp.label}>
+                                        {grp.items.map((p) => (
+                                          <option key={p.id} value={p.id}>
+                                            {p.label} · Drift {p.driftIdIn}&quot;
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    ))}
                                   </select>
                                   <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                                 </div>
                               )}
                               {toolSpecs.length > 0 && (
-                                <div className="relative sm:w-60 shrink-0">
+                                <div className="relative sm:w-64 shrink-0">
                                   <select
                                     value={matchedToolSpec?.id ?? ''}
                                     onChange={(e) => applyStandardToolSpec(row.id, e.target.value)}
                                     className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 font-medium focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
                                   >
-                                    <option value="">{apiCode} Standard Spec...</option>
-                                    {giantTools.length > 0 ? (
-                                      <>
-                                        <optgroup label="Giant Oil Tools">
-                                          {giantTools.map((spec) => (
-                                            <option key={spec.id} value={spec.id}>
-                                              {spec.label}
-                                            </option>
-                                          ))}
-                                        </optgroup>
-                                        <optgroup label={`${apiCode} Standard`}>
-                                          {apiTools.map((spec) => (
-                                            <option key={spec.id} value={spec.id}>
-                                              {spec.label}
-                                            </option>
-                                          ))}
-                                        </optgroup>
-                                      </>
-                                    ) : (
-                                      toolSpecs.map((spec) => (
-                                        <option key={spec.id} value={spec.id}>
-                                          {spec.label}
-                                        </option>
-                                      ))
-                                    )}
+                                    <option value="">{apiCode} / OEM Spec...</option>
+                                    {toolGroups.length > 1
+                                      ? toolGroups.map((grp) => (
+                                          <optgroup key={grp.label} label={grp.label}>
+                                            {grp.items.map((spec) => (
+                                              <option key={spec.id} value={spec.id}>
+                                                {spec.label}
+                                              </option>
+                                            ))}
+                                          </optgroup>
+                                        ))
+                                      : toolSpecs.map((spec) => (
+                                          <option key={spec.id} value={spec.id}>
+                                            {spec.label}
+                                          </option>
+                                        ))}
                                   </select>
                                   <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                                 </div>

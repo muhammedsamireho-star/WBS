@@ -20,8 +20,10 @@ export const PWAInstallButton: React.FC = () => {
 
   const isStandaloneFile =
     typeof window !== 'undefined' && window.location.protocol === 'file:';
+  const isElectronDesktop =
+    typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
 
-  if (isStandaloneFile) {
+  if (isStandaloneFile || isElectronDesktop) {
     return null;
   }
 
@@ -63,7 +65,7 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={handleClick}
-        title="Install WBS Design as a standalone Desktop / Mobile App"
+        title="Install WellCraft as a standalone Desktop / Mobile App"
         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
       >
         <Download className="w-3.5 h-3.5" />
@@ -88,7 +90,7 @@ export const PWAInstallButton: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                      Install WBS Design App · تثبيت البرنامج
+                      Install WellCraft App · تثبيت البرنامج
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Run offline on Windows, Mac, Android, or iOS
@@ -165,7 +167,7 @@ export const PWAInstallButton: React.FC = () => {
                     2. اختر <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.
                   </p>
                   <p>
-                    3. اضغط <strong>Add</strong> لتثبيت <strong>WBS Design</strong>.
+                    3. اضغط <strong>Add</strong> لتثبيت <strong>WellCraft</strong>.
                   </p>
                 </div>
               ) : (
@@ -185,7 +187,7 @@ export const PWAInstallButton: React.FC = () => {
                       dir="ltr"
                       className="inline-block font-mono text-[10.5px] bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-1.5 py-0.5 rounded"
                     >
-                      ⋮ → Save and share → Install WBS Design
+                      ⋮ → Save and share → Install WellCraft
                     </span>
                   </p>
                   <p>

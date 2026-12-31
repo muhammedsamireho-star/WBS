@@ -20,11 +20,16 @@ import firebaseConfig from '../../firebase-applet-config.json';
 export const isStandaloneFile =
   typeof window !== 'undefined' && window.location.protocol === 'file:';
 
+export const isElectronDesktop =
+  typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+
+export const isLocalOnlyMode = isStandaloneFile || isElectronDesktop;
+
 let firestoreInstance: Firestore | null = null;
 let authInstance: Auth | null = null;
 let googleProviderInstance: GoogleAuthProvider | null = null;
 
-if (!isStandaloneFile) {
+if (!isLocalOnlyMode) {
   const app = initializeApp(firebaseConfig);
 
   try {
@@ -112,19 +117,19 @@ export function handleFirestoreError(
 }
 
 export async function signInWithGoogle(): Promise<void> {
-  if (isStandaloneFile || !auth || !googleProvider) {
-    throw new Error('Cloud Sync is unavailable in Offline Standalone Mode.');
+  if (isLocalOnlyMode || !auth || !googleProvider) {
+    throw new Error('Cloud Sync is unavailable in Local-Only Mode.');
   }
   await signInWithPopup(auth, googleProvider);
 }
 
 export async function signOutUser(): Promise<void> {
-  if (isStandaloneFile || !auth) return;
+  if (isLocalOnlyMode || !auth) return;
   await signOut(auth);
 }
 
 async function testConnection(): Promise<void> {
-  if (isStandaloneFile || !db) return;
+  if (isLocalOnlyMode || !db) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return;
   }
@@ -137,6 +142,6 @@ async function testConnection(): Promise<void> {
   }
 }
 
-if (!isStandaloneFile) {
+if (!isLocalOnlyMode) {
   void testConnection();
 }

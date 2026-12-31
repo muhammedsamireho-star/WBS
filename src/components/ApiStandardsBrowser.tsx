@@ -18,6 +18,7 @@ import {
   CloudApiStandardRecord,
   CustomStandardCategory,
 } from '../services/cloudWellStore';
+import { isLocalOnlyMode } from '../services/firebase';
 import {
   computeApi5ctTubularRating,
   parseOilfieldSizeIn,
@@ -99,6 +100,43 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
     [q]
   );
 
+  const getVendorBadgeClass = (vendor?: string) => {
+    const v = (vendor ?? '').toLowerCase();
+    if (v.includes('giant')) {
+      return 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700';
+    }
+    if (v.includes('baker')) {
+      return 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700';
+    }
+    if (v.includes('halliburton') || v.includes('summit')) {
+      return 'bg-rose-100 dark:bg-rose-950/60 text-rose-900 dark:text-rose-300 border-rose-300 dark:border-rose-700';
+    }
+    if (v === 'slb' || v.includes('cameron') || v.includes('schlumberger')) {
+      return 'bg-blue-100 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 border-blue-300 dark:border-blue-700';
+    }
+    if (v.includes('weatherford') || v.includes('kudu')) {
+      return 'bg-purple-100 dark:bg-purple-950/60 text-purple-900 dark:text-purple-300 border-purple-300 dark:border-purple-700';
+    }
+    if (v.includes('technip') || v.includes('fmc') || v.includes('nov') || v.includes('vetco')) {
+      return 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700';
+    }
+    if (v.includes('alkhorayef') || v.includes('borets') || v.includes('novomet') || v.includes('pcm')) {
+      return 'bg-cyan-100 dark:bg-cyan-950/60 text-cyan-900 dark:text-cyan-300 border-cyan-300 dark:border-cyan-700';
+    }
+    if (
+      v.includes('d&l') ||
+      v.includes('taqa') ||
+      v.includes('oilserv') ||
+      v.includes('forum') ||
+      v.includes('wood') ||
+      v.includes('cactus') ||
+      v.includes('lufkin')
+    ) {
+      return 'bg-teal-100 dark:bg-teal-950/60 text-teal-900 dark:text-teal-300 border-teal-300 dark:border-teal-700';
+    }
+    return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600';
+  };
+
   const filteredHangers = useMemo(
     () =>
       STANDARD_HANGER_CATALOG.filter(
@@ -107,9 +145,11 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
           s.label.toLowerCase().includes(q) ||
           s.code.toLowerCase().includes(q) ||
           s.apiSpec.toLowerCase().includes(q) ||
+          (s.vendor ?? '').toLowerCase().includes(q) ||
           (s.tubingSize ?? '').toLowerCase().includes(q) ||
           (s.threadConnection ?? '').toLowerCase().includes(q) ||
-          (s.bowlSize ?? '').toLowerCase().includes(q)
+          (s.bowlSize ?? '').toLowerCase().includes(q) ||
+          s.notes.toLowerCase().includes(q)
       ),
     [q]
   );
@@ -119,11 +159,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
       STANDARD_PACKER_CATALOG.filter((s) => {
         const v = (s.vendor ?? '').toLowerCase();
         const isGiant = v.includes('giant');
-        const isGlobal =
-          v.includes('baker') ||
-          v.includes('halliburton') ||
-          v.includes('slb') ||
-          v.includes('weatherford');
+        const isGlobal = Boolean(v) && !isGiant && !v.includes('api');
         const isEsp = s.packerProfile === 'esp_bypass';
         if (vendorFilter === 'giant' && !isGiant) return false;
         if (vendorFilter === 'global' && !isGlobal) return false;
@@ -148,15 +184,18 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
   const filteredTools = useMemo(
     () =>
       STANDARD_COMPLETION_TOOL_CATALOG.filter((t) => {
-        const isGiant = (t.vendor ?? '').toLowerCase().includes('giant');
+        const v = (t.vendor ?? '').toLowerCase();
+        const isGiant = v.includes('giant');
+        const isGlobal = Boolean(v) && !isGiant && !v.includes('api');
         if (vendorFilter === 'giant' && !isGiant) return false;
-        if (vendorFilter === 'api' && isGiant) return false;
-        if (vendorFilter === 'global') return false;
+        if (vendorFilter === 'global' && !isGlobal) return false;
+        if (vendorFilter === 'api' && (isGiant || isGlobal)) return false;
         if (vendorFilter === 'esp' && t.kind !== 'esp' && t.kind !== 'y_tool') return false;
         return (
           !q ||
           t.label.toLowerCase().includes(q) ||
           t.description.toLowerCase().includes(q) ||
+          (t.code ?? '').toLowerCase().includes(q) ||
           (t.vendor ?? '').toLowerCase().includes(q) ||
           t.kind.toLowerCase().includes(q) ||
           t.apiSpec.toLowerCase().includes(q) ||
@@ -256,20 +295,22 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
               Dynamic API Standards Database
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Giant Oil Tools · Baker Hughes · Halliburton · SLB · Weatherford · ESP Packers · API 5CT/6A/11D1 · Drift ID
+              Giant Oil Tools · Cameron · TechnipFMC · SLB · Halliburton · Baker Hughes · Weatherford · D&amp;L · NOV · TAQA · Oilserv · Borets · Novomet · Alkhorayef
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowAddForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-blue-600 text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Custom Standard</span>
-          </button>
+          {!isLocalOnlyMode && (
+            <button
+              type="button"
+              onClick={() => setShowAddForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-blue-600 text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Custom Standard</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -295,9 +336,6 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
               aria-selected={category === t.id}
               onClick={() => {
                 setCategory(t.id);
-                if (t.id === 'lift' && vendorFilter === 'global') {
-                  setVendorFilter('all');
-                }
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                 category === t.id
@@ -335,19 +373,17 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
               >
                 Giant Oil Tools
               </button>
-              {category === 'packer' && (
-                <button
-                  type="button"
-                  onClick={() => setVendorFilter('global')}
-                  className={`px-2 py-1 rounded cursor-pointer whitespace-nowrap ${
-                    vendorFilter === 'global'
-                      ? 'bg-indigo-600 text-white shadow-xs font-semibold'
-                      : 'text-indigo-700 dark:text-indigo-300'
-                  }`}
-                >
-                  Global Majors
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setVendorFilter('global')}
+                className={`px-2 py-1 rounded cursor-pointer whitespace-nowrap ${
+                  vendorFilter === 'global'
+                    ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+                    : 'text-indigo-700 dark:text-indigo-300'
+                }`}
+              >
+                Global / OEMs
+              </button>
               <button
                 type="button"
                 onClick={() => setVendorFilter('esp')}
@@ -379,7 +415,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter Giant, Hydro Grip, PSN, XN..."
+              placeholder="Search OEM (Cameron, SLB, Giant, Borets)..."
               className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35"
             />
           </div>
@@ -387,7 +423,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
       </div>
 
       {/* Add Custom Cloud Standard Form */}
-      {showAddForm && (
+      {!isLocalOnlyMode && showAddForm && (
         <form
           onSubmit={handleCreateCustom}
           className="px-5 py-4 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 space-y-3"
@@ -493,7 +529,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
       )}
 
       {/* Custom Cloud-Synced Entries for Current Category */}
-      {filteredCustom.length > 0 && (
+      {!isLocalOnlyMode && filteredCustom.length > 0 && (
         <div className="px-5 py-3 bg-emerald-50/40 dark:bg-emerald-950/15 border-b border-slate-200 dark:border-slate-800">
           <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-400 mb-2">
             Your Cloud-Synced Custom Standards ({filteredCustom.length})
@@ -772,8 +808,19 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
               {filteredHangers.map((h) => (
                 <tr key={h.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-900/40">
                   <td className="py-2 px-3">
-                    <div className="font-semibold text-slate-900 dark:text-white">{h.label}</div>
-                    <div className="font-mono text-[11px] text-slate-500">{h.code}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {h.vendor && (
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[9.5px] font-mono font-bold rounded border uppercase ${getVendorBadgeClass(
+                            h.vendor
+                          )}`}
+                        >
+                          {h.vendor}
+                        </span>
+                      )}
+                      <span className="font-semibold text-slate-900 dark:text-white">{h.label}</span>
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 mt-0.5">{h.code}</div>
                   </td>
                   <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300">
                     {h.apiSpec}
@@ -815,19 +862,8 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
             <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
               {filteredPackers.map((p) => {
                 const v = p.vendor ?? 'API 11D1 Standard';
-                const isGiant = v.toLowerCase().includes('giant');
                 const isEsp = p.packerProfile === 'esp_bypass';
-                const badgeClass = isGiant
-                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-                  : v === 'Baker Hughes'
-                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                  : v === 'Halliburton'
-                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-900 dark:text-rose-300 border-rose-300 dark:border-rose-700'
-                  : v === 'SLB'
-                  ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 border-blue-300 dark:border-blue-700'
-                  : v === 'Weatherford'
-                  ? 'bg-purple-100 dark:bg-purple-950/60 text-purple-900 dark:text-purple-300 border-purple-300 dark:border-purple-700'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600';
+                const badgeClass = getVendorBadgeClass(v);
                 return (
                   <tr key={p.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-900/40 align-top">
                     <td className="py-2 px-3">
@@ -903,7 +939,7 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
             <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
               {filteredTools.map((tool) => {
                 const eq = EQUIPMENT_LIBRARY.find((e) => e.kind === tool.kind);
-                const isGiant = (tool.vendor ?? '').toLowerCase().includes('giant');
+                const toolVendor = tool.vendor ?? 'API Std';
                 const driftId = resolveToolDriftIdIn({
                   kind: tool.kind,
                   description: tool.description,
@@ -924,11 +960,13 @@ export const ApiStandardsBrowser: React.FC<ApiStandardsBrowserProps> = ({
                     </td>
                     <td className="py-2 px-3">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {isGiant && (
-                          <span className="inline-block px-1.5 py-0.5 text-[9px] font-mono font-bold rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
-                            GIANT
-                          </span>
-                        )}
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[9px] font-mono font-bold rounded border uppercase ${getVendorBadgeClass(
+                            toolVendor
+                          )}`}
+                        >
+                          {toolVendor === 'Giant Oil Tools' ? 'GIANT' : toolVendor}
+                        </span>
                         <span className="font-medium text-slate-900 dark:text-white">{tool.label}</span>
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">

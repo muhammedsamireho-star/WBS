@@ -82,57 +82,70 @@ export default function App() {
       {/* Unified 56px Enterprise Sticky Header (Hidden when printing) */}
       <header className="print:hidden sticky top-0 z-30 bg-white/95 dark:bg-[#0F131D]/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4 sm:gap-8">
-          {/* Zone 1: Clean single-line brand wordmark */}
+          {/* Zone 1: Clean WellCraft brand emblem + two-tone wordmark */}
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="inline-flex items-center gap-2 font-display text-sm sm:text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2.5 font-display whitespace-nowrap shrink-0 cursor-pointer"
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 512 512"
+              fill="none"
               aria-hidden="true"
-              className="w-6 h-6 rounded shrink-0"
+              className="w-8 h-8 rounded-lg shrink-0"
             >
               <defs>
-                <linearGradient id="wbs-hdr-bg" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#0F172A" />
-                  <stop offset="100%" stopColor="#1E293B" />
+                <linearGradient id="wc-hdr-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#0B1324" />
+                  <stop offset="55%" stopColor="#0F172A" />
+                  <stop offset="100%" stopColor="#0C2233" />
                 </linearGradient>
-                <linearGradient id="wbs-hdr-accent" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="#38BDF8" />
-                  <stop offset="100%" stopColor="#10B981" />
+                <linearGradient id="wc-hdr-rim" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.38" />
+                  <stop offset="50%" stopColor="#1E293B" stopOpacity="0.45" />
+                  <stop offset="100%" stopColor="#14B8A6" stopOpacity="0.35" />
                 </linearGradient>
+                <linearGradient id="wc-hdr-outer" x1="128" y1="92" x2="384" y2="310" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#F8FAFC" />
+                  <stop offset="100%" stopColor="#94A3B8" />
+                </linearGradient>
+                <linearGradient id="wc-hdr-inner" x1="176" y1="112" x2="336" y2="372" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#2DD4BF" />
+                  <stop offset="100%" stopColor="#0D9488" />
+                </linearGradient>
+                <linearGradient id="wc-hdr-core" x1="256" y1="96" x2="256" y2="420" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#7DD3FC" />
+                  <stop offset="48%" stopColor="#2DD4BF" />
+                  <stop offset="100%" stopColor="#0EA5E9" />
+                </linearGradient>
+                <radialGradient id="wc-hdr-glow" cx="256" cy="256" r="210" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#14B8A6" stopOpacity="0.20" />
+                  <stop offset="100%" stopColor="#0F172A" stopOpacity="0" />
+                </radialGradient>
               </defs>
-              <rect width="512" height="512" rx="96" fill="url(#wbs-hdr-bg)" />
-              <rect x="28" y="28" width="456" height="456" rx="74" fill="none" stroke="#334155" strokeWidth="6" />
-              <g transform="translate(256, 72)">
-                <rect x="-44" y="18" width="88" height="20" rx="4" fill="#94A3B8" />
-                <rect x="-26" y="4" width="52" height="16" rx="3" fill="#CBD5E1" />
-                <rect x="-8" y="-12" width="16" height="18" rx="3" fill="#E2E8F0" />
-                <line x1="-42" y1="-2" x2="42" y2="-2" stroke="#38BDF8" strokeWidth="6" strokeLinecap="round" />
-                <rect x="-86" y="42" width="12" height="164" fill="#475569" rx="2" />
-                <rect x="74" y="42" width="12" height="164" fill="#475569" rx="2" />
-                <polygon points="-86,206 -102,206 -86,184" fill="#38BDF8" />
-                <polygon points="86,206 102,206 86,184" fill="#38BDF8" />
-                <rect x="-56" y="42" width="10" height="252" fill="#0E7490" rx="2" />
-                <rect x="46" y="42" width="10" height="252" fill="#0E7490" rx="2" />
-                <polygon points="-56,294 -70,294 -56,274" fill="#06B6D4" />
-                <polygon points="56,294 70,294 56,274" fill="#06B6D4" />
-                <rect x="-14" y="42" width="28" height="194" fill="url(#wbs-hdr-accent)" rx="4" />
-                <rect x="-22" y="152" width="44" height="18" rx="4" fill="#F59E0B" stroke="#FEF3C7" strokeWidth="2.5" />
-                <rect x="-26" y="190" width="52" height="58" rx="7" fill="#2563EB" stroke="#93C5FD" strokeWidth="3" />
-                <line x1="-16" y1="208" x2="16" y2="208" stroke="#DBEAFE" strokeWidth="3" />
-                <line x1="-16" y1="224" x2="16" y2="224" stroke="#DBEAFE" strokeWidth="3" />
-                <polygon points="-56,262 -78,254 -78,270" fill="#10B981" />
-                <polygon points="56,262 78,254 78,270" fill="#10B981" />
-                <polygon points="-56,282 -78,274 -78,290" fill="#10B981" />
-                <polygon points="56,282 78,274 78,290" fill="#10B981" />
-              </g>
-              <text x="256" y="438" textAnchor="middle" fontFamily="system-ui, -apple-system, sans-serif" fontWeight="800" fontSize="64" letterSpacing="6" fill="#F8FAFC">WBS</text>
-              <text x="256" y="468" textAnchor="middle" fontFamily="system-ui, -apple-system, sans-serif" fontWeight="600" fontSize="22" letterSpacing="8" fill="#38BDF8">DESIGN</text>
+              <rect width="512" height="512" rx="112" fill="url(#wc-hdr-bg)" />
+              <rect width="512" height="512" rx="112" fill="url(#wc-hdr-glow)" />
+              <rect x="8" y="8" width="496" height="496" rx="104" stroke="url(#wc-hdr-rim)" strokeWidth="6" />
+              <rect x="116" y="102" width="280" height="24" rx="12" fill="#334155" />
+              <rect x="176" y="96" width="160" height="32" rx="12" fill="#E2E8F0" />
+              <path d="M132 146 H166 V278 L132 308 Z" fill="url(#wc-hdr-outer)" />
+              <path d="M380 146 H346 V278 L380 308 Z" fill="url(#wc-hdr-outer)" />
+              <path d="M188 146 H220 V356 L188 386 Z" fill="url(#wc-hdr-inner)" />
+              <path d="M324 146 H292 V356 L324 386 Z" fill="url(#wc-hdr-inner)" />
+              <rect x="238" y="138" width="36" height="222" rx="12" fill="url(#wc-hdr-core)" />
+              <rect x="224" y="252" width="64" height="24" rx="8" fill="#F8FAFC" />
+              <path d="M256 376 L290 404 L256 432 L222 404 Z" fill="#38BDF8" />
             </svg>
-            <span>WBS Design</span>
+            <span className="flex flex-col text-left">
+              <span className="text-[15px] font-bold tracking-tight leading-none">
+                <span className="text-slate-900 dark:text-white">Well</span>
+                <span className="text-teal-600 dark:text-teal-400">Craft</span>
+              </span>
+              <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400 leading-none mt-0.5 hidden sm:block">
+                Completion Suite
+              </span>
+            </span>
           </button>
 
           {/* Zone 2: Single source of truth for the 4 workflow steps (scrollable on mobile) */}
@@ -206,7 +219,7 @@ export default function App() {
       </main>
 
       <footer className="print:hidden max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 mt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-        <span>WBS Design · Wellbore Schematic &amp; Completion Engineering Suite</span>
+        <span>WellCraft · Wellbore &amp; Completion Engineering Suite</span>
         <span className="font-mono tabular-nums">
           Excel · PDF · Word · Offline HTML
         </span>

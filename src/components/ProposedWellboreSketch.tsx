@@ -63,7 +63,7 @@ import {
 import { evaluateWellboreIntegrity } from '../utils/apiEngineeringEngine';
 import {
   auth,
-  isStandaloneFile,
+  isLocalOnlyMode,
   signInWithGoogle,
   signOutUser,
 } from '../services/firebase';
@@ -104,7 +104,6 @@ import {
   StandaloneExportUnavailableError,
 } from '../utils/exportEditableHtml';
 import {
-  ElHamraLogoSvg,
   LogoThemeVariant,
   renderLogoToPngDataUrl,
 } from './ElHamraLogoSvg';
@@ -129,6 +128,47 @@ const SVG_W = 1120;
 const BASE_SVG_H = 1560;
 const BASE_CX = 166;
 const TOP_Y = 294;
+const CUSTOM_LOGO_STORAGE_KEY = 'wellcraft_custom_company_logo';
+
+async function rasterizeUploadedLogoToPng(file: File, maxSize = 512): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Unable to read logo file'));
+    };
+    reader.onerror = () => reject(new Error('Unable to read logo file'));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const natW = img.naturalWidth || maxSize;
+      const natH = img.naturalHeight || maxSize;
+      const scale = Math.min(1, maxSize / Math.max(natW, natH));
+      const targetW = Math.max(1, Math.round(natW * scale));
+      const targetH = Math.max(1, Math.round(natH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(rawDataUrl);
+        return;
+      }
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      try {
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => reject(new Error('Invalid image file — upload a PNG, JPG, or SVG logo'));
+    img.src = rawDataUrl;
+  });
+}
 
 interface ProposedWellboreSketchProps {
   logoVariant?: LogoThemeVariant;
@@ -138,7 +178,6 @@ interface ProposedWellboreSketchProps {
 }
 
 export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
-  logoVariant = 'heritage',
   requestedStep = null,
   onActiveStepChange,
   onStepCountsChange,
@@ -403,6 +442,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     titleDraft: string;
     subDraft: string;
   } | null>(null);
+  const [customLogoUrl, setCustomLogoUrl] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(CUSTOM_LOGO_STORAGE_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
   const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
   const [busyExport, setBusyExport] = useState<
     null | 'excel' | 'pdf' | 'word' | 'html' | 'image'
@@ -445,7 +491,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   );
 
   useEffect(() => {
-    if (isStandaloneFile || !auth) {
+    if (isLocalOnlyMode || !auth) {
       setAuthReady(true);
       setCloudUser(null);
       return;
@@ -533,7 +579,47 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     panOriginRef.current = null;
   };
 
+  const handleUploadCompanyLogo = useCallback(
+    async (file: File) => {
+      if (file.size > 5 * 1024 * 1024) {
+        showToast('Logo file too large (max 5 MB)', 3000);
+        return;
+      }
+      try {
+        const pngDataUrl = await rasterizeUploadedLogoToPng(file, 512);
+        try {
+          window.localStorage.setItem(CUSTOM_LOGO_STORAGE_KEY, pngDataUrl);
+        } catch {
+          // Ignore localStorage quota overflow; still apply in current session
+        }
+        setCustomLogoUrl(pngDataUrl);
+        setLogoDataUrl(pngDataUrl);
+        showToast('Company logo updated for Live Sketch, Excel, PDF & Word', 2800);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to load logo — use PNG, JPG, or SVG',
+          3200
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const handleResetCompanyLogo = useCallback(() => {
+    try {
+      window.localStorage.removeItem(CUSTOM_LOGO_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setCustomLogoUrl(null);
+    showToast('Reset to default WellCraft emblem', 2400);
+  }, [showToast]);
+
   useEffect(() => {
+    if (customLogoUrl) {
+      setLogoDataUrl(customLogoUrl);
+      return;
+    }
     let cancelled = false;
     const generateLogoPng = async () => {
       if (!logoSourceRef.current) return;
@@ -552,7 +638,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [logoVariant]);
+  }, [customLogoUrl]);
 
   const activeSidetrack = computed.sidetrack?.enabled ? computed.sidetrack : null;
   const sidetrackCasings = activeSidetrack?.casings ?? [];
@@ -1838,7 +1924,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       });
     }
 
-    const minGap = Math.min(48, Math.max(31, plotH / Math.max(10, items.length + 1)));
+    const minGap = Math.min(54, Math.max(36, plotH / Math.max(10, items.length + 1)));
     const resolvedY = resolveCalloutYPositions(
       items.map((it) => ({ id: it.id, rawY: it.rawY })),
       TOP_Y - 6,
@@ -1851,7 +1937,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       .map((it) => ({
         id: it.id,
         y: resolvedY.get(it.id) ?? it.rawY,
-        extraH: it.subLines && it.subLines.length > 1 ? (it.subLines.length - 1) * 10.5 : 0,
+        extraH: it.subLines && it.subLines.length > 1 ? (it.subLines.length - 1) * 12.2 : 0,
       }))
       .sort((a, b) => a.y - b.y);
     for (let i = 1; i < orderedForPad.length; i++) {
@@ -1919,21 +2005,22 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   };
 
   const handleSaveCurrentWell = async () => {
+    const wellLabel = model.header.well?.trim() || 'Untitled Well';
     const next = saveWellToStorage(model);
     setSavedWells(next);
-    if (cloudUser) {
+    if (!isLocalOnlyMode && cloudUser) {
       setSyncBusy(true);
       try {
         await saveWellToCloud(model, computed);
-        setSaveToast(`Synced Well ${model.header.well} to Cloud`);
+        setSaveToast(`Synced ${wellLabel} to Cloud`);
       } catch (err) {
         console.error('Cloud well save failed:', err);
-        setSaveToast(`Saved ${model.header.well} locally (cloud offline)`);
+        setSaveToast(`Saved ${wellLabel} locally (cloud offline)`);
       } finally {
         setSyncBusy(false);
       }
     } else {
-      setSaveToast(`Saved Well ${model.header.well} locally`);
+      setSaveToast(`Saved ${wellLabel} locally`);
     }
     window.setTimeout(() => setSaveToast(null), 2800);
   };
@@ -2284,11 +2371,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     setBusyExport('html');
     try {
       const url = await exportStandaloneEditableHtml(model);
-      const rawWell = (computed.header.well || 'NEW-1').trim() || 'NEW-1';
+      const rawWell = (computed.header.well || '').trim() || 'Untitled';
       const safeWell = rawWell.replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
       notifyExport(
         'Offline Editable HTML',
-        `Well_${safeWell}_WBS_Design_Offline.html`,
+        `Well_${safeWell}_WellCraft_Offline.html`,
         url
       );
     } catch (err) {
@@ -2310,7 +2397,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     setBusyExport('excel');
     try {
       const url = await exportWellboreSketchExcel(computed, logoDataUrl, trajectory);
-      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      const safeWell =
+        (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
       notifyExport('Excel Live Editable (.xlsx)', `Well_${safeWell}_Classic_Editable_Wellbore.xlsx`, url);
     } catch (err) {
       console.error('Excel export failed:', err);
@@ -2352,7 +2440,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         exactVerticalSketchPng,
         exactDeviatedSketchPng,
       });
-      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      const safeWell =
+        (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
       notifyExport(
         'Excel HD Presentation (.xlsx)',
         `Well_${safeWell}_HD_Presentation_Wellbore.xlsx`,
@@ -2377,7 +2466,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         logoDataUrl,
         sketchMode
       );
-      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      const safeWell =
+        (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
       notifyExport('PDF Report (.pdf)', `Well_${safeWell}_Engineering_Report.pdf`, url);
     } catch (err) {
       console.error('PDF export failed:', err);
@@ -2399,7 +2489,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         logoDataUrl,
         sketchMode
       );
-      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      const safeWell =
+        (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
       notifyExport('Word Report (.docx)', `Well_${safeWell}_Completion_Report.docx`, url);
     } catch (err) {
       console.error('Word export failed:', err);
@@ -2417,8 +2508,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     setBusyExport('image');
     try {
       const viewLabel = sketchMode === 'deviated' ? 'Deviated_Trajectory' : 'Vertical_Sketch';
-      const url = await exportWellboreImage(svg, computed.header.well, viewLabel, format);
-      const safeWell = computed.header.well.replace(/[^A-Za-z0-9_-]+/g, '_');
+      const safeWell =
+        (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
+      const url = await exportWellboreImage(svg, safeWell, viewLabel, format);
       const ext = format === 'svg' ? 'svg' : `300DPI.${format}`;
       notifyExport(
         format === 'svg' ? 'Vector SVG' : `${format.toUpperCase()} 300 DPI`,
@@ -2440,14 +2532,57 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Offscreen crisp vector crest for PNG/Excel embedding */}
+      {/* Offscreen crisp WellCraft geometric emblem for default PNG/Excel/PDF/Word embedding */}
       <div className="sr-only" aria-hidden="true">
-        <ElHamraLogoSvg
-          variant={logoVariant}
-          svgRef={logoSourceRef}
-          idPrefix="eho-sketch-src"
-          className="w-[400px] h-[460px]"
-        />
+        <svg
+          ref={logoSourceRef}
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 512 512"
+          fill="none"
+          className="w-[512px] h-[512px]"
+        >
+          <defs>
+            <linearGradient id="wc-src-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#0B1324" />
+              <stop offset="55%" stopColor="#0F172A" />
+              <stop offset="100%" stopColor="#0C2233" />
+            </linearGradient>
+            <linearGradient id="wc-src-rim" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.38" />
+              <stop offset="50%" stopColor="#1E293B" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#14B8A6" stopOpacity="0.35" />
+            </linearGradient>
+            <linearGradient id="wc-src-outer" x1="128" y1="92" x2="384" y2="310" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#F8FAFC" />
+              <stop offset="100%" stopColor="#94A3B8" />
+            </linearGradient>
+            <linearGradient id="wc-src-inner" x1="176" y1="112" x2="336" y2="372" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#2DD4BF" />
+              <stop offset="100%" stopColor="#0D9488" />
+            </linearGradient>
+            <linearGradient id="wc-src-core" x1="256" y1="96" x2="256" y2="420" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#7DD3FC" />
+              <stop offset="48%" stopColor="#2DD4BF" />
+              <stop offset="100%" stopColor="#0EA5E9" />
+            </linearGradient>
+            <radialGradient id="wc-src-glow" cx="256" cy="256" r="210" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#14B8A6" stopOpacity="0.20" />
+              <stop offset="100%" stopColor="#0F172A" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          <rect width="512" height="512" rx="112" fill="url(#wc-src-bg)" />
+          <rect width="512" height="512" rx="112" fill="url(#wc-src-glow)" />
+          <rect x="8" y="8" width="496" height="496" rx="104" stroke="url(#wc-src-rim)" strokeWidth="6" />
+          <rect x="116" y="102" width="280" height="24" rx="12" fill="#334155" />
+          <rect x="176" y="96" width="160" height="32" rx="12" fill="#E2E8F0" />
+          <path d="M132 146 H166 V278 L132 308 Z" fill="url(#wc-src-outer)" />
+          <path d="M380 146 H346 V278 L380 308 Z" fill="url(#wc-src-outer)" />
+          <path d="M188 146 H220 V356 L188 386 Z" fill="url(#wc-src-inner)" />
+          <path d="M324 146 H292 V356 L324 386 Z" fill="url(#wc-src-inner)" />
+          <rect x="238" y="138" width="36" height="222" rx="12" fill="url(#wc-src-core)" />
+          <rect x="224" y="252" width="64" height="24" rx="8" fill="#F8FAFC" />
+          <path d="M256 376 L290 404 L256 432 L222 404 Z" fill="#38BDF8" />
+        </svg>
       </div>
 
       {/* Consolidated Single-Row Workspace Action Bar */}
@@ -2474,13 +2609,14 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               aria-haspopup="menu"
               className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
             >
-              {cloudUser ? (
-                <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
-              ) : (
-                <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              )}
+              {!isLocalOnlyMode &&
+                (cloudUser ? (
+                  <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                ))}
               <span className="font-mono font-semibold max-w-[140px] truncate">
-                {model.header.well || 'NEW-1'}
+                {model.header.well?.trim() || 'Untitled Well'}
               </span>
               <span className="hidden md:inline text-[11px] text-slate-400 dark:text-slate-500">
                 · {computed.activeLiftType}
@@ -2525,93 +2661,83 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   </button>
                 </div>
 
-                {/* Cloud Sync Status & Cloud Wells */}
-                <div>
-                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 truncate">
+                {/* Cloud Sync Status & Cloud Wells (Hidden in Electron Desktop / Offline Standalone Mode) */}
+                {!isLocalOnlyMode && (
+                  <div>
+                    <div className="px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        {cloudUser ? (
+                          <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                        ) : (
+                          <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {cloudUser ? `Cloud Wells (${cloudWells.length})` : 'Cloud Sync'}
+                        </span>
+                      </span>
                       {cloudUser ? (
-                        <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                        <button
+                          type="button"
+                          onClick={() => void handleGoogleSignOut()}
+                          className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                          title={`Signed in as ${cloudUser.email ?? cloudUser.displayName ?? 'Engineer'}`}
+                        >
+                          <span>Sign Out</span>
+                          <LogOut className="w-3 h-3" />
+                        </button>
                       ) : (
-                        <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <button
+                          type="button"
+                          onClick={() => void handleGoogleSignIn()}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold rounded bg-teal-700 hover:bg-teal-800 text-white cursor-pointer shrink-0"
+                        >
+                          <LogIn className="w-3 h-3" />
+                          <span>Sign In</span>
+                        </button>
                       )}
-                      <span className="truncate">
-                        {isStandaloneFile
-                          ? 'Offline Standalone Mode'
-                          : cloudUser
-                          ? `Cloud Wells (${cloudWells.length})`
-                          : 'Cloud Sync'}
-                      </span>
-                    </span>
-                    {isStandaloneFile ? (
-                      <span className="text-[10px] font-mono font-semibold text-teal-700 dark:text-teal-400 shrink-0">
-                        Local File
-                      </span>
-                    ) : cloudUser ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleGoogleSignOut()}
-                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer shrink-0"
-                        title={`Signed in as ${cloudUser.email ?? cloudUser.displayName ?? 'Engineer'}`}
-                      >
-                        <span>Sign Out</span>
-                        <LogOut className="w-3 h-3" />
-                      </button>
+                    </div>
+                    {!cloudUser ? (
+                      <div className="px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        Sign in with Google to sync saved wells &amp; custom API standards across devices.
+                      </div>
+                    ) : cloudWells.length === 0 ? (
+                      <div className="px-2 py-2 text-[11px] text-slate-400">
+                        No cloud wells saved yet. Click &ldquo;Save&rdquo; above.
+                      </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleGoogleSignIn()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold rounded bg-teal-700 hover:bg-teal-800 text-white cursor-pointer shrink-0"
-                      >
-                        <LogIn className="w-3 h-3" />
-                        <span>Sign In</span>
-                      </button>
+                      <div className="mt-1 space-y-0.5">
+                        {cloudWells.map((rec) => (
+                          <div
+                            key={rec.id}
+                            className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModel({
+                                  ...createBlankCompletionModel(),
+                                  ...rec.model,
+                                });
+                                setShowSavedMenu(false);
+                              }}
+                              className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
+                            >
+                              {rec.name}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteWellFromCloud(rec.id)}
+                              className="text-slate-400 hover:text-red-600 cursor-pointer"
+                              aria-label="Delete cloud well"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
-                  {isStandaloneFile ? (
-                    <div className="px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-                      Running in Offline Standalone Mode. Save wells locally or re-export Offline Editable HTML to share updates.
-                    </div>
-                  ) : !cloudUser ? (
-                    <div className="px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-                      Sign in with Google to sync saved wells &amp; custom API standards across devices.
-                    </div>
-                  ) : cloudWells.length === 0 ? (
-                    <div className="px-2 py-2 text-[11px] text-slate-400">
-                      No cloud wells saved yet. Click &ldquo;Save&rdquo; above.
-                    </div>
-                  ) : (
-                    <div className="mt-1 space-y-0.5">
-                      {cloudWells.map((rec) => (
-                        <div
-                          key={rec.id}
-                          className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setModel({
-                                ...createBlankCompletionModel(),
-                                ...rec.model,
-                              });
-                              setShowSavedMenu(false);
-                            }}
-                            className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
-                          >
-                            {rec.name}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteWellFromCloud(rec.id)}
-                            className="text-slate-400 hover:text-red-600 cursor-pointer"
-                            aria-label="Delete cloud well"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                )}
 
                 {/* Local Saved Wells */}
                 <div>
@@ -2687,7 +2813,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             type="button"
             onClick={() => void handleSaveCurrentWell()}
             disabled={syncBusy}
-            title={cloudUser ? 'Save well to Cloud & Local cache' : 'Save well to local browser cache'}
+            title={
+              !isLocalOnlyMode && cloudUser
+                ? 'Save well to Cloud & Local cache'
+                : 'Save well locally'
+            }
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
             <Save className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
@@ -2981,6 +3111,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           requestedTab={internalRequestedStep}
           saveFeedback={saveToast}
           selectedElement={selectedElement}
+          customLogoUrl={customLogoUrl}
+          onUploadLogo={(file) => void handleUploadCompanyLogo(file)}
+          onResetLogo={handleResetCompanyLogo}
         />
       )}
 
@@ -3353,16 +3486,23 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               className="font-display"
               fontSize="26"
               fontWeight="800"
-              fill="#14532D"
+              fill="#0F172A"
               letterSpacing="-0.02em"
             >
-              {computed.header.company.toUpperCase().replace(' COMPANY', '')}
+              {computed.header.company?.trim()
+                ? computed.header.company.trim().toUpperCase().replace(' COMPANY', '')
+                : 'WELLCRAFT'}
             </text>
             <text x="44" y="102" className="font-sans" fontSize="13.5" fontWeight="700" fill="#1E293B">
               {computed.labels.departmentSubtitle}
             </text>
             <text x="44" y="125" className="font-mono" fontSize="11.5" fontWeight="700" fill="#334155">
-              {computed.header.field.toUpperCase()} FIELD · {computed.labels.regionSubtitle}
+              {[
+                computed.header.field?.trim() ? `${computed.header.field.trim().toUpperCase()} FIELD` : null,
+                computed.labels.regionSubtitle?.trim() || null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </text>
 
             <text
@@ -3379,10 +3519,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             <line x1="350" y1="73" x2="924" y2="73" stroke="#94A3B8" strokeWidth="1.2" />
 
             {[
-              { label: 'FIELD', value: computed.header.field, x: 354 },
-              { label: 'WELL', value: computed.header.well, x: 500 },
-              { label: 'RIG', value: computed.header.rig, x: 678 },
-              { label: 'DATE', value: computed.header.date, x: 806 },
+              { label: 'FIELD', value: computed.header.field?.trim() || '—', x: 354 },
+              { label: 'WELL', value: computed.header.well?.trim() || '—', x: 500 },
+              { label: 'RIG', value: computed.header.rig?.trim() || '—', x: 678 },
+              { label: 'DATE', value: computed.header.date?.trim() || '—', x: 806 },
             ].map((meta) => (
               <g key={meta.label}>
                 <text x={meta.x} y="90" className="font-mono" fontSize="10.5" fontWeight="700" fill="#334155">
@@ -3415,7 +3555,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               {trajectory.maxIncDeg.toFixed(1)}° @ {Math.round(trajectory.maxIncMdFt).toLocaleString()}&apos;
             </text>
 
-            {/* Official El Hamra Oil Crest Logo */}
+            {/* Company Logo / Default WellCraft Emblem */}
             <rect x="962" y="39" width="114" height="104" rx="4" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
             {logoDataUrl ? (
               <image
@@ -3434,9 +3574,9 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 className="font-display"
                 fontSize="14"
                 fontWeight="800"
-                fill="#14532D"
+                fill="#0F172A"
               >
-                EHO
+                WC
               </text>
             )}
 
@@ -3908,10 +4048,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   <g>
                     <text
                       x={stubCaptionX}
-                      y={stubEndY + 12.5}
+                      y={stubEndY + 13.5}
                       textAnchor="start"
                       className="font-mono"
-                      fontSize="6.8"
+                      fontSize="8.6"
                       fontWeight="800"
                       fill="#475569"
                       stroke="#FFFFFF"
@@ -3924,12 +4064,12 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     {abndSummaryLine1 && (
                       <text
                         x={stubCaptionX}
-                        y={stubEndY + 21.5}
+                        y={stubEndY + 24}
                         textAnchor="start"
                         className="font-mono"
-                        fontSize="6.6"
+                        fontSize="8.6"
                         fontWeight="700"
-                        fill="#64748B"
+                        fill="#475569"
                         stroke="#FFFFFF"
                         strokeWidth="3"
                         strokeLinejoin="round"
@@ -3940,12 +4080,12 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     )}
                     <text
                       x={stubCaptionX}
-                      y={stubEndY + (abndSummaryLine1 ? 30.2 : 21.5)}
+                      y={stubEndY + (abndSummaryLine1 ? 34.5 : 24)}
                       textAnchor="start"
                       className="font-mono"
-                      fontSize="6.6"
+                      fontSize="8.6"
                       fontWeight="700"
-                      fill="#64748B"
+                      fill="#475569"
                       stroke="#FFFFFF"
                       strokeWidth="3"
                       strokeLinejoin="round"
@@ -4918,12 +5058,16 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     <rect x={CX - collarHw} y={y1 + h - 2.6} width={collarHw * 2} height="2.6" fill="#0369A1" />
                     <text
                       x={CX - collarHw - 4}
-                      y={cy + 2.4}
+                      y={cy + 3}
                       textAnchor="end"
                       className="font-mono"
-                      fontSize="6.4"
+                      fontSize="8.6"
                       fontWeight="800"
                       fill="#0369A1"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.6"
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
                     >
                       PUP
                     </text>
@@ -4951,7 +5095,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       stroke={selectedElement?.id === row.id ? '#2563EB' : '#0F172A'}
                       strokeWidth={isSel ? 2 : 1.2}
                     />
-                    <text x={CX - tHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#1E40AF">
+                    <text x={CX - tHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#1E40AF" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       FC
                     </text>
                   </g>
@@ -4972,7 +5116,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   >
                     <rect x={CX - outerHw} y={y1} width={outerHw * 2} height={h * 0.58} fill="#E0E7FF" stroke="#4338CA" strokeWidth="1.3" />
                     <rect x={CX - innerHw} y={y1 + h * 0.45} width={innerHw * 2} height={h * 0.55} fill="#C7D2FE" stroke="#312E81" strokeWidth="1.2" />
-                    <text x={CX - outerHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#4338CA">
+                    <text x={CX - outerHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#4338CA" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       EXP
                     </text>
                   </g>
@@ -4997,7 +5141,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0F172A'}
                       strokeWidth={selectedElement?.id === row.id ? 2 : 1.2}
                     />
-                    <text x={CX - tHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#334155">
+                    <text x={CX - tHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#334155" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       BJ
                     </text>
                   </g>
@@ -5015,7 +5159,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   >
                     <rect x={CX - pHw} y={y1} width={pHw * 2} height={h} fill="#FEF3C7" stroke="#78350F" strokeWidth="1.3" />
                     <line x1={CX - pHw} y1={y1 + h} x2={CX + pHw} y2={y1 + h} stroke="#78350F" strokeWidth="2.4" />
-                    <text x={CX - pHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#78350F">
+                    <text x={CX - pHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#78350F" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       MA
                     </text>
                   </g>
@@ -5035,7 +5179,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   {[0.25, 0.5, 0.75].map((f) => (
                     <circle key={f} cx={CX} cy={y1 + h * f} r="1.8" fill="#0369A1" />
                   ))}
-                  <text x={CX - pHw - 4} y={cy + 2.5} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#0369A1">
+                  <text x={CX - pHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#0369A1" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                     PERF
                   </text>
                 </g>
@@ -5231,9 +5375,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       y={TOP_Y - 3}
                       textAnchor="end"
                       className="font-mono"
-                      fontSize="6.6"
-                      fontWeight="700"
+                      fontSize="8.6"
+                      fontWeight="800"
                       fill="#334155"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.6"
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
                     >
                       {hType === 'esp_feedthrough'
                         ? 'ESP-TH'
@@ -5269,7 +5417,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     />
                     <line x1={CX - hw * 0.58} y1={cy + h * 0.28} x2={CX + hw * 0.58} y2={cy - h * 0.28} stroke="#DC2626" strokeWidth="1.8" />
                     <circle cx={CX - hw * 0.5} cy={cy + h * 0.22} r="2" fill="#DC2626" />
-                    <text x={CX - hw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#DC2626">
+                    <text x={CX - hw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.8" fontWeight="800" fill="#DC2626" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       SSSV
                     </text>
                   </g>
@@ -5305,7 +5453,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     ) : (
                       <line x1={CX - hw * 0.6} y1={cy - h * 0.28} x2={CX + hw * 0.6} y2={cy + h * 0.28} stroke="#9A3412" strokeWidth="1.6" />
                     )}
-                    <text x={CX - hw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#EA580C">
+                    <text x={CX - hw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.8" fontWeight="800" fill="#EA580C" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       SSD
                     </text>
                   </g>
@@ -5335,7 +5483,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     />
                     <rect x={bodyL + bodyW - 8} y={cy - 5.5} width="6" height="11" rx="1" fill="#0891B2" />
                     <path d={`M ${CX + localHw - 2} ${cy} L ${bodyL + bodyW + 1} ${cy} M ${bodyL + bodyW + 4.5} ${cy - 3.5} L ${bodyL + bodyW + 1} ${cy} L ${bodyL + bodyW + 4.5} ${cy + 3.5}`} fill="none" stroke="#0891B2" strokeWidth="1.5" />
-                    <text x={bodyL - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#0891B2">
+                    <text x={bodyL - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.8" fontWeight="800" fill="#0891B2" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       GLV
                     </text>
                   </g>
@@ -5419,7 +5567,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                         <rect x={CX - boreHw} y={y1 - 1} width={boreHw * 2} height={h + 2} fill="#E0F2FE" stroke="#0F172A" strokeWidth="1.2" />
                       </>
                     )}
-                    <text x={CX - localHw - 5} y={cy + 3} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill={pFill}>
+                    <text x={CX - localHw - 5} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill={pFill} stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       {pTag}
                     </text>
                   </g>
@@ -5439,7 +5587,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     <polygon points={`${CX - localHw + 1},${y1 + 2} ${CX - boreHw},${cy} ${CX - localHw + 1},${y1 + h - 2}`} fill="#4F46E5" stroke="#0F172A" strokeWidth="0.9" />
                     <polygon points={`${CX + localHw - 1},${y1 + 2} ${CX + boreHw},${cy} ${CX + localHw - 1},${y1 + h - 2}`} fill="#4F46E5" stroke="#0F172A" strokeWidth="0.9" />
                     <rect x={CX - boreHw} y={y1} width={boreHw * 2} height={h} rx="1.5" fill="#E0E7FF" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#4F46E5'} strokeWidth={isSel ? 2 : 1.3} />
-                    <text x={CX} y={cy + 2.5} textAnchor="middle" className="font-mono" fontSize="6.6" fontWeight="700" fill="#312E81">
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill="#312E81" stroke="#FFFFFF" strokeWidth="2.2" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       TAC
                     </text>
                   </g>
@@ -5516,7 +5664,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   >
                     <rect x={CX - nipHw - 1} y={y1 - 1} width={nipHw * 2 + 2} height={h + 2} rx="2.5" fill="#FFFFFF" fillOpacity="0.94" />
                     <rect x={CX - nipHw} y={y1} width={nipHw * 2} height={h} rx="2" fill="#FEF3C7" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#B45309'} strokeWidth={isSel ? 2 : 1.4} />
-                    <text x={CX} y={cy + 2.6} textAnchor="middle" className="font-mono" fontSize="6.8" fontWeight="800" fill="#78350F">
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill="#78350F" stroke="#FFFFFF" strokeWidth="2.2" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       XN
                     </text>
                   </g>
@@ -5547,7 +5695,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#6D28D9'}
                       strokeWidth={isSel ? 2.2 : 1.5}
                     />
-                    <text x={CX} y={cy + 2.6} textAnchor="middle" className="font-mono" fontSize="6.6" fontWeight="800" fill="#4C1D95">
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill="#4C1D95" stroke="#FFFFFF" strokeWidth="2.2" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       XO
                     </text>
                   </g>
@@ -5567,7 +5715,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     <rect x={CX - cvHw} y={y1} width={cvHw * 2} height={h} rx="2" fill="#CCFBF1" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0F766E'} strokeWidth={isSel ? 2 : 1.4} />
                     <circle cx={CX} cy={cy - 1.5} r="3.2" fill="#0F766E" />
                     <polyline points={`${CX - 5.5},${cy + 4} ${CX},${cy + 1} ${CX + 5.5},${cy + 4}`} fill="none" stroke="#134E4A" strokeWidth="1.4" />
-                    <text x={CX - cvHw - 4} y={cy + 2.8} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill="#0F766E">
+                    <text x={CX - cvHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#0F766E" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       CV
                     </text>
                   </g>
@@ -5586,7 +5734,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   >
                     <rect x={CX - dHw} y={y1} width={dHw * 2} height={h} rx="1.5" fill="#E0F2FE" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#0284C7'} strokeWidth={isSel ? 2 : 1.4} />
                     <line x1={CX - dHw - 1.5} y1={cy} x2={CX + dHw + 1.5} y2={cy} stroke="#0369A1" strokeWidth="1.6" strokeDasharray="3 2" />
-                    <text x={CX - dHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.6" fontWeight="700" fill="#0284C7">
+                    <text x={CX - dHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#0284C7" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       DRN
                     </text>
                   </g>
@@ -5605,7 +5753,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   >
                     <rect x={CX - cHw} y={y1} width={cHw * 2 + 2} height={h} rx="2" fill="#D1FAE5" stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#059669'} strokeWidth={isSel ? 2 : 1.4} />
                     <rect x={CX + cHw - 5.5} y={cy - 5} width="5.5" height="10" rx="1" fill="#059669" />
-                    <text x={CX - cHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.6" fontWeight="700" fill="#059669">
+                    <text x={CX - cHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#059669" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       CIM
                     </text>
                   </g>
@@ -5626,7 +5774,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     {[-0.3, -0.1, 0.1, 0.3].map((f) => (
                       <line key={f} x1={CX - sHw} y1={cy + h * f} x2={CX + sHw} y2={cy + h * f} stroke="#0F172A" strokeWidth="1.1" />
                     ))}
-                    <text x={CX - sHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.4" fontWeight="700" fill="#334155">
+                    <text x={CX - sHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#334155" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       SEAL
                     </text>
                   </g>
@@ -5654,7 +5802,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       stroke={selectedElement?.id === row.id ? '#1D4ED8' : isShear ? '#991B1B' : '#475569'}
                       strokeWidth={isSel ? 2 : 1.4}
                     />
-                    <text x={CX} y={cy + 2.6} textAnchor="middle" className="font-mono" fontSize="6.4" fontWeight="800" fill={isShear ? '#991B1B' : '#1E293B'}>
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill={isShear ? '#991B1B' : '#1E293B'} stroke="#FFFFFF" strokeWidth="2.2" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       {isShear ? 'SHR' : 'O/O'}
                     </text>
                   </g>
@@ -5711,9 +5859,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       y={cy + 2.6}
                       textAnchor="end"
                       className="font-mono"
-                      fontSize="6.4"
+                      fontSize="8.6"
                       fontWeight="800"
                       fill="#B45309"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.6"
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
                     >
                       CTCH
                     </text>
@@ -5733,7 +5885,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   >
                     <rect x={CX - pHw} y={y1} width={pHw * 2} height={h} rx="2" fill="#E0F2FE" stroke="#0E7490" strokeWidth="1.3" />
                     <rect x={CX + pHw} y={y1 + 2} width="6" height={Math.max(10, h - 4)} rx="1.5" fill="#0E7490" stroke="#0F172A" strokeWidth="0.9" />
-                    <text x={CX - pHw - 4} y={cy + 2.6} textAnchor="end" className="font-mono" fontSize="6.6" fontWeight="700" fill="#0E7490">
+                    <text x={CX - pHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.6" fontWeight="800" fill="#0E7490" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       PDG
                     </text>
                   </g>
@@ -5757,7 +5909,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       stroke={selectedElement?.id === row.id ? '#1D4ED8' : '#1E40AF'}
                       strokeWidth={isSel ? 2 : 1.4}
                     />
-                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="6.4" fontWeight="800" fill="#1E3A8A">
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill="#1E3A8A" stroke="#FFFFFF" strokeWidth="2.2" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       Y-TL
                     </text>
                   </g>
@@ -5867,7 +6019,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     )}
                     <circle cx={CX} cy={y1 + (hasLinkedPsn && seatMode === 'top_hold_down' ? 11 : 9)} r="2.6" fill="#FDE68A" stroke="#0F172A" strokeWidth="0.7" />
                     <circle cx={CX} cy={y1 + h - (hasLinkedPsn && seatMode === 'bottom_hold_down' ? 11 : 8)} r="2.6" fill="#FDE68A" stroke="#0F172A" strokeWidth="0.7" />
-                    <text x={CX} y={cy + 2.5} textAnchor="middle" className="font-mono" fontSize="7.0" fontWeight="700" fill="#FFFFFF">
+                    <text x={CX} y={cy + 2.8} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill="#FFFFFF" stroke="#0F172A" strokeWidth="2.2" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       SRP
                     </text>
                   </g>
@@ -5891,7 +6043,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       stroke="#CCFBF1"
                       strokeWidth="1.6"
                     />
-                    <text x={CX - pcpHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="7.2" fontWeight="700" fill="#0D9488">
+                    <text x={CX - pcpHw - 4} y={cy + 3} textAnchor="end" className="font-mono" fontSize="8.8" fontWeight="800" fill="#0D9488" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       PCP
                     </text>
                   </g>
@@ -6014,12 +6166,16 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     {/* Clean side-aligned engineering micro tag so narrow scaled barrel stays sleek */}
                     <text
                       x={CX - Math.max(psnL.pipeHw, srpHw) - 4}
-                      y={pumpCy + 2.4}
+                      y={pumpCy + 3}
                       textAnchor="end"
                       className="font-mono"
-                      fontSize="6.6"
+                      fontSize="8.6"
                       fontWeight="800"
                       fill="#5B21B6"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.6"
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
                     >
                       SRP
                     </text>
@@ -6456,7 +6612,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     <line x1={CX + bpHalf - 1} y1={plugTopY} x2={CX - bpHalf + 1} y2={plugTopY + plugH} stroke="#94A3B8" strokeWidth="1.05" />
                     <rect x={CX - barHw - 1} y={visY - 3.5} width="3" height="7" fill="#0F172A" />
                     <rect x={CX + barHw - 2} y={visY - 3.5} width="3" height="7" fill="#0F172A" />
-                    <text x={CX - barHw - 6} y={visY + 2.5} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill="#1E293B">
+                    <text x={CX - barHw - 6} y={visY + 3} textAnchor="end" className="font-mono" fontSize="8.8" fontWeight="800" fill="#1E293B" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       BP
                     </text>
                   </g>
@@ -6484,7 +6640,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       strokeWidth={isSel ? 2 : 1.1}
                     />
                     <circle cx={CX} cy={visY} r="2.8" fill="#F8FAFC" stroke="#0F172A" strokeWidth="0.9" />
-                    <text x={CX - barHw - 6} y={visY + 2.5} textAnchor="end" className="font-mono" fontSize="6.8" fontWeight="700" fill="#334155">
+                    <text x={CX - barHw - 6} y={visY + 3} textAnchor="end" className="font-mono" fontSize="8.8" fontWeight="800" fill="#334155" stroke="#FFFFFF" strokeWidth="2.6" strokeLinejoin="round" style={{ paintOrder: 'stroke' }}>
                       CR
                     </text>
                   </g>
@@ -6727,13 +6883,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               const elbowX = isActiveStraightSt ? 254 : hasSt ? 280 : 224;
               const labelX = isActiveStraightSt ? 262 : hasSt ? 288 : 236;
               const boxWidth = isActiveStraightSt ? 176 : hasSt ? 164 : 203;
-              const maxTitleLen = isActiveStraightSt ? 28 : hasSt ? 26 : 31;
-              const maxSubLen = isActiveStraightSt ? 35 : hasSt ? 32 : 40;
+              const maxTitleLen = isActiveStraightSt ? 26 : hasSt ? 24 : 29;
+              const maxSubLen = isActiveStraightSt ? 31 : hasSt ? 28 : 35;
               const displayTitle =
                 c.title.length > maxTitleLen ? `${c.title.slice(0, maxTitleLen - 1)}…` : c.title;
               const subLines = c.renderSubLines ?? [c.sub];
-              const lineStep = 10.5;
-              const boxH = 19.5 + subLines.length * lineStep;
+              const lineStep = 12.2;
+              const boxH = 22 + subLines.length * lineStep;
               const anchors =
                 c.extraAnchors && c.extraAnchors.length > 0
                   ? c.extraAnchors
@@ -6776,7 +6932,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                   })}
                   <rect
                     x={labelX - 2}
-                    y={c.labelY - 14.5}
+                    y={c.labelY - 15.5}
                     width={boxWidth}
                     height={boxH}
                     rx="2"
@@ -6798,11 +6954,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                     x={labelX + 2}
                     y={c.labelY - 1.5}
                     className="font-sans"
-                    fontSize={hasSt ? '10.0' : '10.8'}
+                    fontSize={hasSt ? '11.2' : '11.6'}
                     fontWeight="800"
-                    fill={color}
+                    fill={active ? color : '#0F172A'}
                     stroke={hasSt && !active ? '#FFFFFF' : undefined}
-                    strokeWidth={hasSt && !active ? '2.6' : undefined}
+                    strokeWidth={hasSt && !active ? '2.8' : undefined}
                     strokeLinejoin="round"
                     style={hasSt && !active ? { paintOrder: 'stroke' } : undefined}
                   >
@@ -6815,13 +6971,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                       <text
                         key={lIdx}
                         x={labelX + 2}
-                        y={c.labelY + 11.5 + lIdx * lineStep}
+                        y={c.labelY + 12.5 + lIdx * lineStep}
                         className="font-mono"
-                        fontSize={hasSt ? '8.0' : '8.4'}
+                        fontSize={hasSt ? '9.4' : '9.8'}
                         fontWeight="700"
-                        fill="#1E293B"
+                        fill="#334155"
                         stroke={hasSt && !active ? '#FFFFFF' : undefined}
-                        strokeWidth={hasSt && !active ? '2.2' : undefined}
+                        strokeWidth={hasSt && !active ? '2.4' : undefined}
                         strokeLinejoin="round"
                         style={hasSt && !active ? { paintOrder: 'stroke' } : undefined}
                       >
@@ -7025,7 +7181,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                         <text x="506" y={rowY + 14.5} textAnchor="middle" className="font-mono" fontSize="9.8" fontWeight="800" fill="#FFFFFF">
                           {csg.size}
                         </text>
-                        <text x="506" y={rowY + 24.2} textAnchor="middle" className="font-mono" fontSize="7.4" fontWeight="800" fill="#CCFBF1">
+                        <text x="506" y={rowY + 24.5} textAnchor="middle" className="font-mono" fontSize="8.6" fontWeight="800" fill="#CCFBF1">
                           [{stTag}]
                         </text>
                         <text x="606" y={rowY + 20.5} textAnchor="middle" className="font-mono" fontSize="12" fontWeight="700" fill="#0F172A">
@@ -7958,8 +8114,15 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             <line x1="24" y1={bottomFooterY} x2={SVG_W - 24} y2={bottomFooterY} stroke="#0F172A" strokeWidth="1.5" />
             <rect x="25" y={bottomFooterY + 1} width={SVG_W - 50} height="27" fill="#E2E8F0" />
             <text x="40" y={bottomFooterY + 19} className="font-mono" fontSize="11" fontWeight="700" fill="#0F172A">
-              {computed.header.company.toUpperCase()} · {computed.header.field.toUpperCase()} FIELD · WELL {computed.header.well} · RIG {computed.header.rig}
-              {computed.header.revision?.trim() ? ` · ${computed.header.revision.trim().toUpperCase()}` : ''}
+              {[
+                computed.header.company?.trim() ? computed.header.company.trim().toUpperCase() : 'WELLCRAFT',
+                computed.header.field?.trim() ? `${computed.header.field.trim().toUpperCase()} FIELD` : null,
+                computed.header.well?.trim() ? `WELL ${computed.header.well.trim()}` : null,
+                computed.header.rig?.trim() ? `RIG ${computed.header.rig.trim()}` : null,
+                computed.header.revision?.trim() ? computed.header.revision.trim().toUpperCase() : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </text>
               </svg>
             </div>

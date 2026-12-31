@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, dialog } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -80,7 +80,7 @@ function startStaticServer(distDir) {
     };
 
     srv.once('error', (err) => {
-      if (err && err.code === 'EADDRINUSE') {
+      if (err && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
         srv.once('error', reject);
         srv.listen(0, '127.0.0.1', onListening);
       } else {
@@ -94,17 +94,23 @@ function startStaticServer(distDir) {
 
 async function createWindow() {
   const distDir = path.join(__dirname, '..', 'dist');
-  const iconPath = path.join(__dirname, '..', 'dist', 'pwa-512x512.png');
+  const indexHtml = path.join(distDir, 'index.html');
+  const iconPath = path.join(distDir, 'pwa-512x512.png');
 
-  const started = await startStaticServer(distDir);
-  server = started.server;
+  let started = null;
+  try {
+    started = await startStaticServer(distDir);
+    server = started.server;
+  } catch (err) {
+    console.warn('Loopback server binding failed; falling back to loadFile:', err);
+  }
 
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: 'WBS Design',
+    title: 'WellCraft — Wellbore & Completion Engineering Suite',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     backgroundColor: '#F8FAFC',
@@ -116,32 +122,68 @@ async function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url) && !url.startsWith(`http://127.0.0.1:${started.port}`)) {
+    const localOrigin = started ? `http://127.0.0.1:${started.port}` : null;
+    if (/^https?:/i.test(url) && (!localOrigin || !url.startsWith(localOrigin))) {
       shell.openExternal(url);
       return { action: 'deny' };
     }
     return { action: 'allow' };
   });
 
-  await mainWindow.loadURL(`http://127.0.0.1:${started.port}`);
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents
+      .insertCSS(
+        'button[title*="Install WellCraft"], button[title*="Install WBS Design"] { display: none !important; }'
+      )
+      .catch(() => {});
+  });
+
+  if (started) {
+    await mainWindow.loadURL(`http://127.0.0.1:${started.port}`);
+  } else {
+    await mainWindow.loadFile(indexHtml);
+  }
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
 
-app.whenReady().then(() => {
-  createWindow().catch((err) => {
-    console.error('Failed to launch WBS Design:', err);
-    app.quit();
-  });
+function showStartupErrorAndQuit(err) {
+  console.error('Failed to launch WellCraft:', err);
+  const message = err && err.stack ? err.stack : String(err || 'Unknown startup error');
+  dialog.showErrorBox(
+    'WellCraft — Startup Error',
+    `Unable to start WellCraft.\n\n${message}`
+  );
+  app.quit();
+}
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow().catch(() => app.quit());
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(() => {
+    createWindow().catch(showStartupErrorAndQuit);
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow().catch(showStartupErrorAndQuit);
+      }
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (server) {

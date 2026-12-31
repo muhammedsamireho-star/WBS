@@ -328,7 +328,7 @@ function renderLiveTwoLineTextBoxes(params: {
   bold: boolean;
 }): string {
   const hasSub = Boolean(params.subText && params.subText.trim());
-  const totalBoxPt = hasSub ? 32 : 19;
+  const totalBoxPt = hasSub ? 36 : 21;
   const totalBoxEmu = totalBoxPt * PT_TO_EMU;
   const centerEmu = params.centerFracY * params.totalHeightEmu;
   const topEmu = Math.max(
@@ -364,10 +364,10 @@ function renderLiveTwoLineTextBoxes(params: {
       `<a:p>` +
       `<a:pPr algn="l"/>` +
       `<a:r>` +
-      `<a:rPr lang="en-US" sz="880" b="1">${subRPrInner}</a:rPr>` +
+      `<a:rPr lang="en-US" sz="950" b="1">${subRPrInner}</a:rPr>` +
       `<a:t>${escXml(params.subText ?? '')}</a:t>` +
       `</a:r>` +
-      `<a:endParaRPr lang="en-US" sz="880" b="1">${subRPrInner}</a:endParaRPr>` +
+      `<a:endParaRPr lang="en-US" sz="950" b="1">${subRPrInner}</a:endParaRPr>` +
       `</a:p>`;
   }
 
@@ -1887,7 +1887,7 @@ export function buildClassicWellboreDrawingXml(
     return depthToY(c.depthFt);
   };
 
-  const minGap = Math.min(50, Math.max(36, (TD_Y - 82) / Math.max(8, callouts.length)));
+  const minGap = Math.min(54, Math.max(40, (TD_Y - 82) / Math.max(8, callouts.length)));
   const resolvedYMap = resolveCalloutYPositions(
     callouts.map((c) => ({
       id: c.id,
@@ -1986,7 +1986,7 @@ export function buildClassicWellboreDrawingXml(
         startRow1Based,
         totalHeightEmu,
         colorHex: c.colorHex,
-        sizePt: c.sizePt ?? 10.5,
+        sizePt: c.sizePt ?? 11.0,
         bold: c.bold !== false,
       })
     );
@@ -2007,7 +2007,7 @@ export function buildClassicWellboreDrawingXml(
     `</xdr:to>` +
     `<xdr:grpSp>` +
     `<xdr:nvGrpSpPr>` +
-    `<xdr:cNvPr id="10" name="Well ${escXml(model.header.well)} WBS Design Wellbore Sketch"/>` +
+    `<xdr:cNvPr id="10" name="Well ${escXml(model.header.well)} WellCraft Wellbore Sketch"/>` +
     `<xdr:cNvGrpSpPr/>` +
     `</xdr:nvGrpSpPr>` +
     `<xdr:grpSpPr>` +

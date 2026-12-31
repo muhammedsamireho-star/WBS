@@ -1,10 +1,11 @@
-appId: com.wbsdesign.desktop
-productName: WBS Design
+appId: com.wellcraft.desktop
+productName: WellCraft
+compression: maximum
 directories:
   output: release
 files:
   - dist/**/*
-  - electron/**/*
+  - electron/main.cjs
 extraMetadata:
   main: electron/main.cjs
 win:
@@ -13,14 +14,10 @@ win:
     - target: nsis
       arch:
         - x64
-    - target: portable
-      arch:
-        - x64
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: WBS Design
-portable:
-  artifactName: WBS-Design-Portable.exe
+  shortcutName: WellCraft
+  include: electron/installer.nsh

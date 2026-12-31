@@ -194,16 +194,16 @@ async function fetchDevSingleFileShell(): Promise<string> {
 }
 
 /**
- * Exports the current WBS Design well embedded inside a 100% self-contained 1:1 Single-File React HTML app.
+ * Exports the current WellCraft well embedded inside a 100% self-contained 1:1 Single-File React HTML app.
  * Opens identically offline via file:// and supports unlimited re-exports with updated well state.
  */
 export async function exportStandaloneEditableHtml(
   model: CompletionModel
 ): Promise<string> {
-  const rawWell = (model.header.well || 'NEW-1').trim() || 'NEW-1';
+  const rawWell = (model.header.well || '').trim() || 'Untitled';
   const safeWell = rawWell.replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
   const safeJson = serializeJsonForHtmlScript(model);
-  const pageTitle = `Well ${rawWell} — WBS Design (Offline)`;
+  const pageTitle = `Well ${rawWell} — WellCraft (Offline)`;
 
   let shellHtml: string;
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
@@ -217,7 +217,7 @@ export async function exportStandaloneEditableHtml(
   const finalHtml = injectEmbeddedModelIntoHtml(shellHtml, safeJson, pageTitle);
   const blob = new Blob([finalHtml], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const filename = `Well_${safeWell}_WBS_Design_Offline.html`;
+  const filename = `Well_${safeWell}_WellCraft_Offline.html`;
 
   const anchor = document.createElement('a');
   anchor.href = url;

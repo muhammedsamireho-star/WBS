@@ -186,8 +186,8 @@ function buildScatterSeriesXml(ser: ScatterSeriesSpec, idx: number): string {
     const lblHex = sanitizeHex6(ser.labelColorHex, '0F172A');
     const sz = Math.round((ser.labelSizePt ?? 9) * 100);
     const hasSubStyle = ser.subLabelSizePt !== undefined || ser.subLabelColorHex !== undefined;
-    const subHex = sanitizeHex6(ser.subLabelColorHex, '475569');
-    const subSz = Math.round((ser.subLabelSizePt ?? 7.1) * 100);
+    const subHex = sanitizeHex6(ser.subLabelColorHex, '334155');
+    const subSz = Math.round((ser.subLabelSizePt ?? 9.5) * 100);
     const pos = ser.labelPos ?? 'r';
     const algn = pos === 'ctr' ? 'ctr' : 'l';
     const bgFill = ser.labelTransparentBg
@@ -680,7 +680,7 @@ export function buildLiveExcelChartsAndDataSheet(
           showSerNameLabel: true,
           labelPos: 'l',
           labelColorHex: wallHex,
-          labelSizePt: 6.8,
+          labelSizePt: 9.2,
           labelTransparentBg: true,
         }
       );
@@ -776,7 +776,7 @@ export function buildLiveExcelChartsAndDataSheet(
         editableRichLabel: true,
         labelPos: 'l',
         labelColorHex: pal.primaryHex,
-        labelSizePt: 8.5,
+        labelSizePt: 9.6,
         labelTransparentBg: true,
       }
     );
@@ -1373,7 +1373,7 @@ export function buildLiveExcelChartsAndDataSheet(
           showSerNameLabel: true,
           labelPos: 'ctr',
           labelColorHex: '78350F',
-          labelSizePt: 7.5,
+          labelSizePt: 9.5,
           labelTransparentBg: true,
         }
       );
@@ -1431,7 +1431,7 @@ export function buildLiveExcelChartsAndDataSheet(
             showSerNameLabel: true,
             labelPos: 'l',
             labelColorHex: '5B21B6',
-            labelSizePt: 6.8,
+            labelSizePt: 9.2,
             labelTransparentBg: true,
           }
         );
@@ -1499,7 +1499,7 @@ export function buildLiveExcelChartsAndDataSheet(
           showSerNameLabel: true,
           labelPos: 'ctr',
           labelColorHex: 'FFFFFF',
-          labelSizePt: 7.8,
+          labelSizePt: 9.8,
           labelTransparentBg: true,
         }
       );
@@ -1564,7 +1564,7 @@ export function buildLiveExcelChartsAndDataSheet(
           showSerNameLabel: true,
           labelPos: 'ctr',
           labelColorHex: '4C1D95',
-          labelSizePt: 6.8,
+          labelSizePt: 9.2,
           labelTransparentBg: true,
         }
       );
@@ -1662,7 +1662,7 @@ export function buildLiveExcelChartsAndDataSheet(
             showSerNameLabel: true,
             labelPos: 'l',
             labelColorHex: '334155',
-            labelSizePt: 6.4,
+            labelSizePt: 9.2,
             labelTransparentBg: true,
           }
         );
@@ -1727,7 +1727,7 @@ export function buildLiveExcelChartsAndDataSheet(
             showSerNameLabel: true,
             labelPos: 'l',
             labelColorHex: '92400E',
-            labelSizePt: 6.2,
+            labelSizePt: 9.2,
             labelTransparentBg: true,
           }
         );
@@ -1773,7 +1773,7 @@ export function buildLiveExcelChartsAndDataSheet(
               showSerNameLabel: true,
               labelPos: 'ctr',
               labelColorHex: 'FFFFFF',
-              labelSizePt: 6.5,
+              labelSizePt: 9.4,
               labelTransparentBg: true,
             }
           );
@@ -2217,8 +2217,8 @@ export function buildLiveExcelChartsAndDataSheet(
   const coCount = liveCallouts.length;
   const coStartR = 10;
   const coEndR = coStartR + coCount - 1;
-  // Tight, crisp 2-line callout spacing (~5.6% of depth) matching the Program Sketch cadence
-  const gapFrac = Math.min(0.056, Number((0.94 / Math.max(1, coCount)).toFixed(4)));
+  // Crisp 2-line callout spacing (~6.8% of depth) scaled for 11pt/9.5pt A4 print legibility
+  const gapFrac = Math.min(0.068, Number((0.94 / Math.max(1, coCount)).toFixed(4)));
   const minGapVal = maxDepthVal * gapFrac;
 
   const rawVals = liveCallouts.map((co, i) => co.anchorYVal + i * 0.001);
@@ -2326,10 +2326,10 @@ export function buildLiveExcelChartsAndDataSheet(
         markerSymbol: 'none',
         showSerNameLabel: true,
         editableRichLabel: true,
-        labelColorHex: co.colorHex,
-        labelSizePt: 8.2,
-        subLabelColorHex: '475569',
-        subLabelSizePt: 7.1,
+        labelColorHex: '0F172A',
+        labelSizePt: 11.0,
+        subLabelColorHex: '334155',
+        subLabelSizePt: 9.5,
         labelPos: 'r',
         labelTransparentBg: true,
       }
@@ -2373,7 +2373,7 @@ export function buildLiveExcelChartsAndDataSheet(
     `<c:numFmt formatCode="#,##0&quot;'&quot;;&quot;&quot;;0&quot;'&quot;" sourceLinked="0"/>` +
     `<c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>` +
     `<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="94A3B8"/></a:solidFill></a:ln></c:spPr>` +
-    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="750" b="1"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Consolas"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` +
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="950" b="1"><a:solidFill><a:srgbClr val="334155"/></a:solidFill><a:latin typeface="Consolas"/></a:defRPr></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` +
     `<c:crossAx val="${xAxId1}"/><c:crosses val="min"/><c:crossBetween val="midCat"/>` +
     `<c:majorUnit val="${niceStep}"/>` +
     `</c:valAx>` +
