@@ -1,32 +1,63 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { ProposedWellboreSketch } from './components/ProposedWellboreSketch';
 import { EditorTab } from './components/CompletionLiveEditor';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const WORKFLOW_NAV: { tab: EditorTab; label: string }[] = [
-  { tab: 'survey', label: '1. Deviation Survey' },
-  { tab: 'well', label: '2. Well & Casing' },
-  { tab: 'equipment', label: '3. String & Tools' },
-  { tab: 'pump_specs', label: '4. Pump Specs' },
+export interface WorkflowStepCounts {
+  survey: string;
+  well: string;
+  equipment: string;
+  pump_specs: string;
+}
+
+const WORKFLOW_NAV: { tab: EditorTab; stepNo: number; label: string }[] = [
+  { tab: 'survey', stepNo: 1, label: 'Deviation Survey' },
+  { tab: 'well', stepNo: 2, label: 'Well & Casing' },
+  { tab: 'equipment', stepNo: 3, label: 'String & Tools' },
+  { tab: 'pump_specs', stepNo: 4, label: 'Pump Specs' },
 ];
 
+const THEME_STORAGE_KEY = 'wbs-design-theme';
+
 export default function App() {
-  const [isDark, setIsDark] = useState(false);
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
+    } catch {
+      // Ignore storage restrictions
+    }
+    return false;
+  });
+
   const [activeStep, setActiveStep] = useState<EditorTab>('survey');
   const [requestedStep, setRequestedStep] = useState<{
     tab: EditorTab;
     nonce: number;
   } | null>(null);
+  const [stepCounts, setStepCounts] = useState<WorkflowStepCounts>({
+    survey: '',
+    well: '',
+    equipment: '',
+    pump_specs: '',
+  });
 
-  // Sync dark mode class on <html>
+  // Sync dark mode class on <html> and persist preference in localStorage
   useEffect(() => {
     const root = document.documentElement;
     if (isDark) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
+    } catch {
+      // Ignore storage restrictions
     }
   }, [isDark]);
 
@@ -35,124 +66,116 @@ export default function App() {
     setRequestedStep({ tab, nonce: Date.now() });
   };
 
+  const handleStepCountsChange = useCallback((counts: WorkflowStepCounts) => {
+    setStepCounts((prev) =>
+      prev.survey === counts.survey &&
+      prev.well === counts.well &&
+      prev.equipment === counts.equipment &&
+      prev.pump_specs === counts.pump_specs
+        ? prev
+        : counts
+    );
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0B0E14] text-slate-900 dark:text-slate-100">
-      {/* Strict 3-Zone Top Bar Contract (Hidden when printing) */}
+      {/* Unified 56px Enterprise Sticky Header (Hidden when printing) */}
       <header className="print:hidden sticky top-0 z-30 bg-white/95 dark:bg-[#0F131D]/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line brand title */}
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4 sm:gap-8">
+          {/* Zone 1: Clean single-line brand wordmark */}
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="inline-flex items-center gap-2 font-display text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 font-display text-sm sm:text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             <img
               src="/icon.svg"
               alt="WBS Design"
-              className="w-7 h-7 rounded-md shadow-xs"
+              className="w-6 h-6 rounded"
             />
             <span>WBS Design</span>
           </button>
 
-          {/* Zone 2: 4 sequential engineering workflow links */}
+          {/* Zone 2: Single source of truth for the 4 workflow steps (scrollable on mobile) */}
           <nav
-            aria-label="Wellbore design steps"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-400"
+            aria-label="Wellbore design workflow steps"
+            role="tablist"
+            className="flex-1 min-w-0 flex items-center md:justify-center gap-1 sm:gap-5 overflow-x-auto py-1"
           >
             {WORKFLOW_NAV.map((item) => {
               const isCurrent = activeStep === item.tab;
+              const counter = stepCounts[item.tab];
               return (
                 <button
                   key={item.tab}
                   type="button"
+                  role="tab"
+                  aria-selected={isCurrent}
                   onClick={() => handleJumpToStep(item.tab)}
-                  className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`relative inline-flex items-center gap-1.5 px-2.5 sm:px-1 py-1.5 text-xs sm:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isCurrent
-                      ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-emerald-700 dark:decoration-emerald-400 decoration-2'
-                      : ''
+                      ? 'text-slate-950 dark:text-white font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  {item.label}
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      isCurrent
+                        ? 'text-teal-700 dark:text-teal-400 font-bold'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {item.stepNo}.
+                  </span>
+                  <span>{item.label}</span>
+                  {counter && (
+                    <span className="hidden lg:inline font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+                      {counter}
+                    </span>
+                  )}
+                  {isCurrent && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-1 -bottom-[11px] h-0.5 bg-teal-700 dark:bg-teal-400 rounded-full"
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="shrink-0 flex items-center gap-2">
+          {/* Zone 3: Subtle utility actions (Install ghost + Theme toggle) */}
+          <div className="shrink-0 flex items-center gap-1">
             <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => setIsDark((d) => !d)}
+              title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-md text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
           </div>
         </div>
-
-        {/* Mobile (<768px) scrollable workflow step strip */}
-        <nav
-          aria-label="Mobile wellbore design steps"
-          className="md:hidden border-t border-slate-200 dark:border-slate-800 px-4 py-1.5 flex items-center gap-2 overflow-x-auto"
-        >
-          {WORKFLOW_NAV.map((item) => {
-            const isCurrent = activeStep === item.tab;
-            return (
-              <button
-                key={`mob-${item.tab}`}
-                type="button"
-                onClick={() => handleJumpToStep(item.tab)}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  isCurrent
-                    ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </nav>
       </header>
 
       <main
         id="overview"
-        className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 print:p-0 print:max-w-none"
+        className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 space-y-4 print:p-0 print:max-w-none"
       >
-        {/* Clean Workspace Title Strip (Hidden when printing) */}
-        <div className="print:hidden flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-3 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono text-slate-500 dark:text-slate-400">
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                WBS Design
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>Wellbore Completion &amp; Trajectory Studio</span>
-              <span aria-hidden="true">·</span>
-              <span>API / Premium Standard Catalogs</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white mt-1 text-balance">
-              Interactive Wellbore Sketch
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-2 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setIsDark((d) => !d)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              <span>{isDark ? 'Light' : 'Dark'}</span>
-            </button>
-          </div>
-        </div>
-
         <ProposedWellboreSketch
           logoVariant="heritage"
           requestedStep={requestedStep}
           onActiveStepChange={setActiveStep}
+          onStepCountsChange={handleStepCountsChange}
         />
       </main>
 
-      <footer className="print:hidden max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 mt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="print:hidden max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 mt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
         <span>WBS Design · Wellbore Schematic &amp; Completion Engineering Suite</span>
         <span className="font-mono tabular-nums">
-          Excel / PDF / Word / Offline Editable HTML Export
+          Excel · PDF · Word · Offline HTML
         </span>
       </footer>
 

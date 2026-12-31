@@ -2,15 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   Check,
+  ChevronDown,
   Cloud,
   CloudOff,
   Compass,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FileSpreadsheet,
   FileText,
-  FolderOpen,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -23,6 +25,7 @@ import {
   Redo2,
   RotateCcw,
   Save,
+  Share2,
   Trash2,
   Undo2,
   Upload,
@@ -30,6 +33,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
+import type { WorkflowStepCounts } from '../App';
 import {
   CompletionModel,
   EQUIPMENT_LIBRARY,
@@ -114,18 +118,22 @@ interface ProposedWellboreSketchProps {
   logoVariant?: LogoThemeVariant;
   requestedStep?: { tab: EditorTab; nonce: number } | null;
   onActiveStepChange?: (tab: EditorTab) => void;
+  onStepCountsChange?: (counts: WorkflowStepCounts) => void;
 }
 
 export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   logoVariant = 'heritage',
   requestedStep = null,
   onActiveStepChange,
+  onStepCountsChange,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const deviatedSvgRef = useRef<SVGSVGElement | null>(null);
   const logoSourceRef = useRef<SVGSVGElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const sketchStageRef = useRef<HTMLDivElement | null>(null);
+  const wellMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [model, setModelRaw] = useState<CompletionModel>(() => createBlankCompletionModel());
   const modelRef = useRef<CompletionModel>(model);
@@ -285,6 +293,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   }, [trajectory, model.sidetrack]);
 
   const [showEditor, setShowEditor] = useState(true);
+  const [showSketch, setShowSketch] = useState(true);
   const [internalRequestedStep, setInternalRequestedStep] = useState<{
     tab: EditorTab;
     nonce: number;
@@ -292,11 +301,58 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const [showManual, setShowManual] = useState(false);
   const [showApiCatalog, setShowApiCatalog] = useState(false);
   const [showSavedMenu, setShowSavedMenu] = useState(false);
-  const [showExcelMenu, setShowExcelMenu] = useState(false);
-  const [showImageMenu, setShowImageMenu] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedElement, setSelectedElement] = useState<SelectedSketchElement | null>(null);
+
+  // Publish compact workflow step counters to the single top navigation bar
+  useEffect(() => {
+    if (!onStepCountsChange) return;
+    const itemCount = Math.max(0, model.tubing.length - 1);
+    onStepCountsChange({
+      survey: `${model.survey.length} pts`,
+      well: `${model.casings.length} csg`,
+      equipment: `${itemCount} items`,
+      pump_specs:
+        model.pumpSpecs?.enabled && model.pumpSpecs.rows.length > 0
+          ? `${model.pumpSpecs.rows.length} parts`
+          : 'Optional',
+    });
+  }, [
+    onStepCountsChange,
+    model.survey.length,
+    model.casings.length,
+    model.tubing.length,
+    model.pumpSpecs?.enabled,
+    model.pumpSpecs?.rows.length,
+  ]);
+
+  // Close workspace dropdown popovers on outside click or Escape
+  useEffect(() => {
+    if (!showSavedMenu && !showExportMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (showSavedMenu && wellMenuRef.current && target && !wellMenuRef.current.contains(target)) {
+        setShowSavedMenu(false);
+      }
+      if (showExportMenu && exportMenuRef.current && target && !exportMenuRef.current.contains(target)) {
+        setShowExportMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowSavedMenu(false);
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showSavedMenu, showExportMenu]);
 
   // Sync top-bar workflow step clicks
   useEffect(() => {
@@ -1547,7 +1603,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   };
 
   const handleDownloadExcel = async () => {
-    setShowExcelMenu(false);
+    setShowExportMenu(false);
     setBusyExport('excel');
     try {
       const url = await exportWellboreSketchExcel(computed, logoDataUrl, trajectory);
@@ -1562,7 +1618,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   };
 
   const handleDownloadExcelHd = async () => {
-    setShowExcelMenu(false);
+    setShowExportMenu(false);
     setBusyExport('excel');
     try {
       let exactVerticalSketchPng: { bytes: Uint8Array; width: number; height: number } | undefined;
@@ -1608,6 +1664,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   };
 
   const handleDownloadPdf = async () => {
+    setShowExportMenu(false);
     setBusyExport('pdf');
     try {
       const url = await exportWellborePdf(
@@ -1629,6 +1686,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   };
 
   const handleDownloadWord = async () => {
+    setShowExportMenu(false);
     setBusyExport('word');
     try {
       const url = await exportWellboreWordDocx(
@@ -1652,7 +1710,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const handleDownloadImageFormat = async (format: 'png' | 'jpg' | 'svg') => {
     const svg = getActiveSvg();
     if (!svg) return;
-    setShowImageMenu(false);
+    setShowExportMenu(false);
     setBusyExport('image');
     try {
       const viewLabel = sketchMode === 'deviated' ? 'Deviated_Trajectory' : 'Vertical_Sketch';
@@ -1689,368 +1747,348 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         />
       </div>
 
-      {/* Multi-Well Preset & File Management Strip */}
-      <div className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleStartNewWell}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>New Well</span>
-          </button>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            Active Well:{' '}
-            <strong className="font-mono text-slate-900 dark:text-slate-100">
-              {model.header.well || 'NEW-1'}
-            </strong>
-          </span>
-          <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 p-0.5">
+      {/* Consolidated Single-Row Workspace Action Bar */}
+      <div className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 max-w-[1260px] mx-auto">
+        <input
+          ref={jsonInputRef}
+          type="file"
+          accept=".json,.wbs.json"
+          onChange={handleImportJson}
+          className="hidden"
+        />
+
+        {/* Left: Active Well Switcher + Undo/Redo + Subtle Tool Toggles */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Active Well Switcher Dropdown */}
+          <div ref={wellMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setShowExportMenu(false);
+                setShowSavedMenu((v) => !v);
+              }}
+              aria-expanded={showSavedMenu}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {cloudUser ? (
+                <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+              ) : (
+                <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+              <span className="font-mono font-semibold max-w-[140px] truncate">
+                {model.header.well || 'NEW-1'}
+              </span>
+              <span className="hidden md:inline text-[11px] text-slate-400 dark:text-slate-500">
+                · {computed.activeLiftType}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+
+            {showSavedMenu && (
+              <div className="absolute left-0 top-10 z-40 w-80 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-2 space-y-2 max-h-[26rem] overflow-y-auto">
+                {/* Quick Well File Actions */}
+                <div className="grid grid-cols-3 gap-1 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleStartNewWell();
+                      setShowSavedMenu(false);
+                    }}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>New Well</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveCurrentWell()}
+                    disabled={syncBusy}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>{syncBusy ? 'Saving...' : 'Save'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSavedMenu(false);
+                      jsonInputRef.current?.click();
+                    }}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Import</span>
+                  </button>
+                </div>
+
+                {/* Cloud Sync Status & Cloud Wells */}
+                <div>
+                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      {cloudUser ? (
+                        <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                      ) : (
+                        <CloudOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {cloudUser
+                          ? `Cloud Wells (${cloudWells.length})`
+                          : 'Cloud Sync'}
+                      </span>
+                    </span>
+                    {cloudUser ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleGoogleSignOut()}
+                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                        title={`Signed in as ${cloudUser.email ?? cloudUser.displayName ?? 'Engineer'}`}
+                      >
+                        <span>Sign Out</span>
+                        <LogOut className="w-3 h-3" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleGoogleSignIn()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold rounded bg-teal-700 hover:bg-teal-800 text-white cursor-pointer shrink-0"
+                      >
+                        <LogIn className="w-3 h-3" />
+                        <span>Sign In</span>
+                      </button>
+                    )}
+                  </div>
+                  {!cloudUser ? (
+                    <div className="px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      Sign in with Google to sync saved wells &amp; custom API standards across devices.
+                    </div>
+                  ) : cloudWells.length === 0 ? (
+                    <div className="px-2 py-2 text-[11px] text-slate-400">
+                      No cloud wells saved yet. Click &ldquo;Save&rdquo; above.
+                    </div>
+                  ) : (
+                    <div className="mt-1 space-y-0.5">
+                      {cloudWells.map((rec) => (
+                        <div
+                          key={rec.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModel({
+                                ...createBlankCompletionModel(),
+                                ...rec.model,
+                              });
+                              setShowSavedMenu(false);
+                            }}
+                            className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
+                          >
+                            {rec.name}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteWellFromCloud(rec.id)}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            aria-label="Delete cloud well"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Local Saved Wells */}
+                <div>
+                  <div className="px-2 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                    Local Saved Wells ({savedWells.length})
+                  </div>
+                  {savedWells.length === 0 ? (
+                    <div className="px-2 py-2 text-[11px] text-slate-400 text-center">
+                      No local wells saved yet.
+                    </div>
+                  ) : (
+                    <div className="mt-1 space-y-0.5">
+                      {savedWells.map((rec) => (
+                        <div
+                          key={rec.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModel(rec.model);
+                              setShowSavedMenu(false);
+                            }}
+                            className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
+                          >
+                            {rec.name}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSavedWells(deleteSavedWell(rec.id))}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            aria-label="Delete saved well"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <span aria-hidden="true" className="hidden sm:inline-block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+
+          {/* Subtle Undo / Redo Icon Cluster */}
+          <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             <button
               type="button"
               onClick={handleUndo}
               disabled={!historyMeta.canUndo}
               title="Undo last change (Ctrl+Z)"
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+              aria-label="Undo"
+              className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-l-md disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
             >
               <Undo2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Undo</span>
             </button>
             <button
               type="button"
               onClick={handleRedo}
               disabled={!historyMeta.canRedo}
               title="Redo change (Ctrl+Y)"
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+              aria-label="Redo"
+              className="p-1.5 border-l border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-r-md disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
             >
               <Redo2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Redo</span>
             </button>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 relative">
-          {saveToast && (
-            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mr-1">
-              {saveToast}
-            </span>
-          )}
+          {/* Quick Save */}
           <button
             type="button"
             onClick={() => void handleSaveCurrentWell()}
             disabled={syncBusy}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap disabled:opacity-60"
+            title={cloudUser ? 'Save well to Cloud & Local cache' : 'Save well to local browser cache'}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>{syncBusy ? 'Syncing...' : cloudUser ? 'Save to Cloud' : 'Save Well'}</span>
+            <Save className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            <span className="hidden sm:inline">{syncBusy ? 'Syncing...' : 'Save'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowSavedMenu((v) => !v)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>
-              Wells ({cloudUser ? cloudWells.length + savedWells.length : savedWells.length})
-            </span>
-          </button>
-
-          {cloudUser ? (
-            <button
-              type="button"
-              onClick={() => void handleGoogleSignOut()}
-              title={`Signed in as ${cloudUser.email ?? cloudUser.displayName ?? 'Engineer'} (Cloud Sync Active)`}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
-            >
-              <Cloud className="w-3.5 h-3.5" />
-              <span className="max-w-[110px] truncate">
-                {cloudUser.displayName?.split(' ')[0] || 'Synced'}
-              </span>
-              <LogOut className="w-3 h-3 opacity-70" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleGoogleSignIn()}
-              title="Sign in with Google to sync saved wells & custom API standards across devices with offline cache"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-slate-900 dark:bg-blue-600 text-white hover:opacity-90 cursor-pointer whitespace-nowrap"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Cloud Sync Sign-In</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExportJson}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            title="Download well file (.wbs.json) to send to colleagues"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Share .json</span>
-          </button>
-
-          <input
-            ref={jsonInputRef}
-            type="file"
-            accept=".json,.wbs.json"
-            onChange={handleImportJson}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => jsonInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            title="Open a colleague's saved well file (.wbs.json)"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import .json</span>
-          </button>
-
-          {showSavedMenu && (
-            <div className="absolute right-0 top-10 z-30 w-80 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-2 space-y-2 max-h-96 overflow-y-auto">
-              <div>
-                <div className="px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1">
-                    {cloudUser ? <Cloud className="w-3 h-3" /> : <CloudOff className="w-3 h-3" />}
-                    Cloud Synced Wells ({cloudWells.length})
-                  </span>
-                </div>
-                {!cloudUser ? (
-                  <div className="px-2 py-2 text-[11px] text-slate-500">
-                    Sign in to sync wells across devices with offline persistence.
-                  </div>
-                ) : cloudWells.length === 0 ? (
-                  <div className="px-2 py-2 text-[11px] text-slate-400">
-                    No cloud wells saved yet. Click &ldquo;Save to Cloud&rdquo;.
-                  </div>
-                ) : (
-                  cloudWells.map((rec) => (
-                    <div
-                      key={rec.id}
-                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModel({
-                            ...createBlankCompletionModel(),
-                            ...rec.model,
-                          });
-                          setShowSavedMenu(false);
-                        }}
-                        className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
-                      >
-                        {rec.name}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteWellFromCloud(rec.id)}
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
-                        aria-label="Delete cloud well"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div>
-                <div className="px-2 py-1 text-[11px] font-semibold text-slate-500 border-b border-slate-200 dark:border-slate-800">
-                  Local Browser Cache ({savedWells.length})
-                </div>
-                {savedWells.length === 0 ? (
-                  <div className="px-2 py-2 text-[11px] text-slate-400 text-center">
-                    No local wells saved yet.
-                  </div>
-                ) : (
-                  savedWells.map((rec) => (
-                    <div
-                      key={rec.id}
-                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModel(rec.model);
-                          setShowSavedMenu(false);
-                        }}
-                        className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
-                      >
-                        {rec.name}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSavedWells(deleteSavedWell(rec.id))}
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
-                        aria-label="Delete saved well"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Primary Action & View Mode Toolbar */}
-      <div className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-4">
-          {/* Segmented View Toggle: Classic Vertical Sketch vs Deviated Trajectory */}
-          <div
-            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700"
-            role="tablist"
-            aria-label="Schematic View Mode"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sketchMode === 'vertical'}
-              onClick={() => setSketchMode('vertical')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                sketchMode === 'vertical'
-                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Classic Vertical Sketch (A4)</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sketchMode === 'deviated'}
-              onClick={() => setSketchMode('deviated')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                sketchMode === 'deviated'
-                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Compass className="w-3.5 h-3.5" />
-              <span>Deviated Survey View ({trajectory.maxIncDeg.toFixed(1)}°)</span>
-            </button>
-          </div>
-
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-              {computed.header.well}
-            </span>
-            <span> · {computed.activeLiftType} · Editable HTML + Multi-Format Export</span>
-            {lastExport && (
-              <>
-                {' · '}
-                <a
-                  href={lastExport.url}
-                  download={lastExport.filename}
-                  className="text-emerald-700 dark:text-emerald-400 underline font-medium"
-                >
-                  Save {lastExport.filename}
-                </a>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 relative">
+          {/* Subtle Utility Panel Toggles */}
           <button
             type="button"
             onClick={() => setShowApiCatalog((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showApiCatalog
-                ? 'bg-blue-700 text-white border-blue-700'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 ring-1 ring-inset ring-teal-600/30'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <Database className="w-3.5 h-3.5" />
-            <span>{showApiCatalog ? 'Hide Tools & Packers DB' : 'API / Giant / Global DB'}</span>
+            <span>API Catalog</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowManual((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showManual
-                ? 'bg-emerald-900 text-white border-emerald-900 dark:bg-emerald-700 dark:border-emerald-700'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 ring-1 ring-inset ring-teal-600/30'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
-            <span>{showManual ? 'Hide Manual' : 'Manual'}</span>
+            <span>Manual</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowEditor((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showEditor
-                ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                ? 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
             }`}
           >
             <PencilLine className="w-3.5 h-3.5" />
-            <span>{showEditor ? 'Hide Editor' : 'Edit Well'}</span>
+            <span>{showEditor ? 'Hide Editor' : 'Show Editor'}</span>
           </button>
+        </div>
 
-          <span
-            aria-hidden="true"
-            className="hidden sm:inline-block w-px h-6 bg-slate-200 dark:bg-slate-700 mx-0.5"
-          />
-
-          {/* 1. Standalone Offline Editable HTML Platform */}
-          <button
-            type="button"
-            onClick={handleDownloadEditableHtml}
-            disabled={busyExport !== null}
-            title="Download full self-contained offline Editable HTML platform (works without internet, with built-in Excel/Word/PDF/Image exports)"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            {busyExport === 'html' ? <Check className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
-            <span>{busyExport === 'html' ? 'Saving HTML...' : 'Editable HTML'}</span>
-          </button>
-
-          {/* 2. Excel (.xlsx): Default Live Editable + Dropdown for HD Presentation Sketch */}
-          <div className="relative inline-flex items-stretch shrink-0">
-            <button
-              type="button"
-              onClick={handleDownloadExcel}
-              disabled={busyExport !== null}
-              title="Export formula-linked Excel (Live Editable) workbook (.xlsx)"
-              className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-2 text-xs font-semibold rounded-l-md bg-emerald-800 hover:bg-emerald-900 text-white transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+        {/* Right: Status Toast / Last Export Link + Single Crisp Export Dropdown */}
+        <div className="flex items-center gap-2.5">
+          {saveToast && (
+            <span className="text-xs font-medium text-teal-700 dark:text-teal-400 truncate max-w-[260px]">
+              {saveToast}
+            </span>
+          )}
+          {lastExport && !saveToast && (
+            <a
+              href={lastExport.url}
+              download={lastExport.filename}
+              className="text-xs text-teal-700 dark:text-teal-400 hover:underline font-medium truncate max-w-[220px]"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{busyExport === 'excel' ? 'Building...' : 'Excel (.xlsx)'}</span>
-            </button>
+              Download {lastExport.filename}
+            </a>
+          )}
+
+          {/* Unified Primary Export Dropdown */}
+          <div ref={exportMenuRef} className="relative">
             <button
               type="button"
               onClick={() => {
-                setShowImageMenu(false);
-                setShowExcelMenu((v) => !v);
+                setShowSavedMenu(false);
+                setShowExportMenu((v) => !v);
               }}
               disabled={busyExport !== null}
-              aria-label="Excel export options"
-              aria-expanded={showExcelMenu}
-              title="More Excel export modes (Live Editable / HD Presentation Sketch)"
-              className="inline-flex items-center px-2 py-2 text-xs font-semibold rounded-r-md border-l border-emerald-700 bg-emerald-800 hover:bg-emerald-900 text-white transition-colors cursor-pointer disabled:opacity-60"
+              aria-expanded={showExportMenu}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
-              <span>▾</span>
+              {busyExport ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {busyExport === 'excel'
+                  ? 'Building Excel...'
+                  : busyExport === 'pdf'
+                  ? 'Building PDF...'
+                  : busyExport === 'word'
+                  ? 'Building Word...'
+                  : busyExport === 'html'
+                  ? 'Saving HTML...'
+                  : busyExport === 'image'
+                  ? 'Rendering...'
+                  : 'Export'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-80" />
             </button>
-            {showExcelMenu && (
-              <div className="absolute right-0 top-10 z-30 w-60 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1.5 space-y-0.5">
+
+            {showExportMenu && (
+              <div className="absolute right-0 top-10 z-40 w-72 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-1.5 space-y-1">
+                {/* Group 1: Excel */}
+                <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Excel Workbooks
+                </div>
                 <button
                   type="button"
                   onClick={handleDownloadExcel}
-                  className="w-full text-left flex items-start gap-2 px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded cursor-pointer"
+                  className="w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
+                  <FileSpreadsheet className="w-4 h-4 text-teal-700 dark:text-teal-400 mt-0.5 shrink-0" />
                   <div>
-                    <div className="font-semibold">Excel (Live Editable)</div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Excel (Live Editable)
+                    </div>
                     <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
                       Formula-linked chart &amp; mouse-editable labels
                     </div>
@@ -2059,95 +2097,110 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 <button
                   type="button"
                   onClick={handleDownloadExcelHd}
-                  className="w-full text-left flex items-start gap-2 px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded cursor-pointer"
+                  className="w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 mt-0.5 shrink-0" />
+                  <ImageIcon className="w-4 h-4 text-teal-700 dark:text-teal-400 mt-0.5 shrink-0" />
                   <div>
-                    <div className="font-semibold">Excel (HD Presentation Sketch)</div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Excel (HD Presentation)
+                    </div>
                     <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
                       300-DPI crisp sketch + live engineering tables
                     </div>
                   </div>
                 </button>
-              </div>
-            )}
-          </div>
 
-          {/* 3. Native A4 PDF Report (.pdf) */}
-          <button
-            type="button"
-            onClick={handleDownloadPdf}
-            disabled={busyExport !== null}
-            title="Download 2-page A4 Engineering PDF (HD Sketch + Vector Completion & Survey Dossier)"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-rose-700 hover:bg-rose-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{busyExport === 'pdf' ? 'Building...' : 'PDF'}</span>
-          </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-          {/* 4. Native Microsoft Word Report (.docx) */}
-          <button
-            type="button"
-            onClick={handleDownloadWord}
-            disabled={busyExport !== null}
-            title="Download editable Microsoft Word document (.docx) with embedded HD sketch & engineering tables"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>{busyExport === 'word' ? 'Building...' : 'Word (.docx)'}</span>
-          </button>
-
-          {/* 5. High-Res Images (PNG 300 DPI / JPG / Vector SVG / Print) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setShowExcelMenu(false);
-                setShowImageMenu((v) => !v);
-              }}
-              disabled={busyExport !== null}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-            >
-              <ImageIcon className="w-3.5 h-3.5" />
-              <span>{busyExport === 'image' ? 'Rendering...' : 'Image / Print ▾'}</span>
-            </button>
-            {showImageMenu && (
-              <div className="absolute right-0 top-10 z-30 w-48 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-1.5 space-y-0.5">
+                {/* Group 2: Engineering Reports & Offline */}
+                <div className="px-2.5 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Reports &amp; Offline Platform
+                </div>
                 <button
                   type="button"
-                  onClick={() => handleDownloadImageFormat('png')}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                  onClick={handleDownloadPdf}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5 text-slate-500" />
-                  <span>PNG Image (300 DPI)</span>
+                  <FileText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>PDF Report (.pdf)</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDownloadImageFormat('jpg')}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                  onClick={handleDownloadWord}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
-                  <span>JPG Image (300 DPI)</span>
+                  <FileText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>Word (.docx)</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadImageFormat('svg')}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
-                >
-                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Vector SVG (.svg)</span>
-                </button>
-                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
                 <button
                   type="button"
                   onClick={() => {
-                    setShowImageMenu(false);
-                    window.print();
+                    setShowExportMenu(false);
+                    handleDownloadEditableHtml();
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
                 >
-                  <Printer className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Print A4 Sheet</span>
+                  <Globe className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>Offline Editable HTML</span>
+                </button>
+
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                {/* Group 3: Image & Print */}
+                <div className="px-2.5 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Image / Print
+                </div>
+                <div className="grid grid-cols-2 gap-1 px-1">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadImageFormat('png')}
+                    className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>PNG 300 DPI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadImageFormat('jpg')}
+                    className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>JPG 300 DPI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadImageFormat('svg')}
+                    className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>Vector SVG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      window.print();
+                    }}
+                    className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>Print A4</span>
+                  </button>
+                </div>
+
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                {/* Group 4: Share Well Data */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    handleExportJson();
+                  }}
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>Share Well File (.json)</span>
                 </button>
               </div>
             )}
@@ -2194,8 +2247,12 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           trajectory={trajectory}
           onChange={setModel}
           onReset={handleStartNewWell}
-          onSaveAndViewSketch={() => void handleSaveAndViewSketch()}
+          onSaveAndViewSketch={() => {
+            setShowSketch(true);
+            void handleSaveAndViewSketch();
+          }}
           onSurveyApplied={(maxIncDeg) => {
+            setShowSketch(true);
             if (maxIncDeg >= 1) {
               setSketchMode('deviated');
               setSaveToast(`Deviation survey applied (${maxIncDeg.toFixed(1)}°) — Switched to Deviated Trajectory view`);
@@ -2211,98 +2268,162 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         />
       )}
 
-      {/* ACTIVE VIEW: DEVIATED TRAJECTORY CANVAS OR INTERACTIVE CLASSIC A4 VERTICAL PLATE */}
-      <div ref={sketchStageRef} className="scroll-mt-4">
-      {sketchMode === 'deviated' ? (
-        <DeviatedWellboreCanvas
-          computed={computed}
-          trajectory={trajectory}
-          sidetrackTrajectory={sidetrackTrajectory}
-          externalSvgRef={deviatedSvgRef}
-        />
-      ) : (
-        <div className="max-w-[1160px] mx-auto space-y-2">
-          {/* Interactive Parametric CAD Zoom, Pan & Click-to-Edit Control Ribbon */}
-          <div className="print:hidden flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
-            <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
-              <span className="font-semibold text-slate-900 dark:text-white">
-                Interactive Vector Stage
-              </span>
-              <span aria-hidden="true" className="text-slate-400">
-                ·
-              </span>
-              <span>Click any text label on the sketch to edit it directly · Click symbols to jump to row</span>
-              <span
-                ref={probeBadgeRef}
-                style={{ display: 'none' }}
-                className="items-center gap-2"
+      {/* UNIFIED SKETCH CANVAS HEADER + ACTIVE VIEW */}
+      <div ref={sketchStageRef} className="scroll-mt-4 max-w-[1260px] mx-auto space-y-2">
+        {/* Unified Sketch Canvas Header Bar (Vertical/Deviated Toggle + Zoom + Show/Hide Sketch) */}
+        <div className="print:hidden flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Segmented View Toggle: Vertical A4 vs Deviated Trajectory */}
+            <div
+              className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700"
+              role="tablist"
+              aria-label="Schematic View Mode"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sketchMode === 'vertical'}
+                onClick={() => {
+                  setSketchMode('vertical');
+                  setShowSketch(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  sketchMode === 'vertical'
+                    ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
               >
-                <span aria-hidden="true" className="text-slate-400">
-                  ·
-                </span>
-                <span
-                  ref={probeTextRef}
-                  className="font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-400"
-                />
-              </span>
+                <Layers className="w-3.5 h-3.5" />
+                <span>Vertical A4</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sketchMode === 'deviated'}
+                onClick={() => {
+                  setSketchMode('deviated');
+                  setShowSketch(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  sketchMode === 'deviated'
+                    ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>Deviated View ({trajectory.maxIncDeg.toFixed(1)}°)</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => handleZoomStep(-0.25)}
-                disabled={zoom <= 0.5}
-                aria-label="Zoom out"
-                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-              <span className="w-12 text-center font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => handleZoomStep(0.25)}
-                disabled={zoom >= 3}
-                aria-label="Zoom in"
-                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom(1.5)}
-                aria-label="Inspect 150 percent"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span>150%</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleResetViewport}
-                disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
-                aria-label="Reset zoom and pan"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Fit</span>
-              </button>
-            </div>
+            {showSketch && sketchMode === 'vertical' && (
+              <div className="hidden md:flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                <span>Click labels to edit · Click symbols to jump to row</span>
+                <span
+                  ref={probeBadgeRef}
+                  style={{ display: 'none' }}
+                  className="items-center gap-2"
+                >
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                    ·
+                  </span>
+                  <span
+                    ref={probeTextRef}
+                    className="font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-400"
+                  />
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Inline Direct Sketch Label Editor Bar (Appears when user clicks any callout text on the sketch!) */}
-          {editingCallout && (
-            <div className="print:hidden bg-blue-50/95 dark:bg-slate-900 border-2 border-blue-500 rounded-lg px-4 py-3 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-blue-950 dark:text-blue-200">
-                  <PencilLine className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Edit Text Written on Wellbore Sketch</span>
-                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                    (Updates SVG, Excel, PDF, Word &amp; Editable HTML)
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
+            {showSketch && sketchMode === 'vertical' && (
+              <div className="flex items-center gap-1 mr-1">
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(-0.25)}
+                  disabled={zoom <= 0.5}
+                  aria-label="Zoom out"
+                  className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="w-11 text-center font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(0.25)}
+                  disabled={zoom >= 3}
+                  aria-label="Zoom in"
+                  className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1.5)}
+                  aria-label="Inspect 150 percent"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span>150%</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetViewport}
+                  disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
+                  aria-label="Reset zoom and pan"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Fit</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowSketch((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {showSketch ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Hide Sketch</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                  <span>Show Sketch</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Active Sketch Canvas Stage (Kept mounted via CSS when collapsed so 300-DPI exports always work) */}
+        <div className={showSketch ? '' : 'hidden print:block'}>
+        {sketchMode === 'deviated' ? (
+          <DeviatedWellboreCanvas
+            computed={computed}
+            trajectory={trajectory}
+            sidetrackTrajectory={sidetrackTrajectory}
+            externalSvgRef={deviatedSvgRef}
+          />
+        ) : (
+          <div className="max-w-[1160px] mx-auto space-y-2">
+            {/* Inline Direct Sketch Label Editor Bar (Appears when user clicks any callout text on the sketch!) */}
+            {editingCallout && (
+              <div className="print:hidden bg-white dark:bg-[#111622] border border-teal-600 dark:border-teal-500 ring-2 ring-teal-600/20 rounded-lg px-4 py-3 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <PencilLine className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                    <span>Edit Text Written on Wellbore Sketch</span>
+                    <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                      (Updates SVG, Excel, PDF, Word &amp; Editable HTML)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
                   {editingCallout.category &&
                     editingCallout.hoverKey &&
                     editingCallout.hoverKey !== 'td' && (
@@ -6202,7 +6323,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             </div>
           </div>
         </div>
-      )}
+        )}
+        </div>
       </div>
     </div>
   );

@@ -6,8 +6,9 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronUp,
   Plus,
-  RotateCcw,
   Save,
   Trash2,
 } from 'lucide-react';
@@ -124,7 +125,7 @@ interface CompletionLiveEditorProps {
   computed: ComputedCompletionModel;
   trajectory: ComputedTrajectory;
   onChange: (next: CompletionModel) => void;
-  onReset: () => void;
+  onReset?: () => void;
   onSaveAndViewSketch?: () => void;
   onSurveyApplied?: (maxIncDeg: number) => void;
   onTabChange?: (tab: EditorTab) => void;
@@ -151,7 +152,6 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
   computed,
   trajectory,
   onChange,
-  onReset,
   onSaveAndViewSketch,
   onSurveyApplied,
   onTabChange,
@@ -161,6 +161,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
   selectedElement = null,
 }) => {
   const [activeTab, setActiveTab] = useState<EditorTab>(initialTab);
+  const [showDocControl, setShowDocControl] = useState<boolean>(false);
   const [selectedToolSize, setSelectedToolSize] = useState<string>('3-1/2"');
   const [selectedToolGrade, setSelectedToolGrade] = useState<string>('L-80');
   const [pendingCasingSpecId, setPendingCasingSpecId] = useState<string | null>(null);
@@ -908,113 +909,33 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
   };
 
   const inputBase =
-    'w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35';
+    'w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20';
 
-  const steps: { id: EditorTab; stepNo: number; label: string; summary: string }[] = [
-    {
-      id: 'survey',
-      stepNo: 1,
-      label: 'Deviation Survey',
-      summary: `${model.survey.length} pts · ${trajectory.maxIncDeg.toFixed(1)}°`,
-    },
-    {
-      id: 'well',
-      stepNo: 2,
-      label: 'Well, Datum, Casing & PBTD',
-      summary: `${model.casings.length} csg · ${model.perforations.length} perf`,
-    },
-    {
-      id: 'equipment',
-      stepNo: 3,
-      label: 'Completion String & Tools',
-      summary: `${Math.max(0, model.tubing.length - 1)} items · EOT ${computed.eotFt.toLocaleString()}'`,
-    },
-    {
-      id: 'pump_specs',
-      stepNo: 4,
-      label: 'Pump & Lift Specs',
-      summary:
-        currentPumpSpecs.enabled && currentPumpSpecs.rows.length > 0
-          ? `${currentPumpSpecs.rows.length} parts · ${computed.pumpSpecsTotalFt.toFixed(2)}'`
-          : 'Optional',
-    },
+  const selectBase =
+    'w-full appearance-none pl-2 pr-7 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20 cursor-pointer';
+
+  const steps: { id: EditorTab; stepNo: number; label: string }[] = [
+    { id: 'survey', stepNo: 1, label: 'Deviation Survey' },
+    { id: 'well', stepNo: 2, label: 'Well & Casing' },
+    { id: 'equipment', stepNo: 3, label: 'String & Tools' },
+    { id: 'pump_specs', stepNo: 4, label: 'Pump Specs' },
   ];
 
   const currentStepIdx = steps.findIndex((s) => s.id === activeTab);
+  const docControlSummary = [
+    model.header.revision?.trim(),
+    model.header.preparedBy?.trim() ? `Prep: ${model.header.preparedBy.trim()}` : '',
+    model.header.reviewedBy?.trim() ? `Rev: ${model.header.reviewedBy.trim()}` : '',
+    model.header.approvedBy?.trim() ? `App: ${model.header.approvedBy.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div
       id="wellbore-editor"
       className="print:hidden bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden max-w-[1260px] mx-auto"
     >
-      {/* 4-Step Guided Engineering Header */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-900/40">
-        <div
-          className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 flex-1 min-w-[280px]"
-          role="tablist"
-          aria-label="Wellbore Design Input Steps"
-        >
-          {steps.map((step) => {
-            const active = activeTab === step.id;
-            return (
-              <button
-                key={step.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectTab(step.id)}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-md border text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-slate-900 dark:bg-emerald-700 text-white border-slate-900 dark:border-emerald-700 shadow-xs'
-                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
-              >
-                <span
-                  className={`inline-flex items-center justify-center w-5 h-5 rounded-full font-mono text-[11px] font-bold shrink-0 ${
-                    active
-                      ? 'bg-white text-slate-900 dark:text-emerald-900'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {step.stepNo}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate">{step.label}</div>
-                  <div
-                    className={`text-[10px] font-mono tabular-nums truncate ${
-                      active ? 'text-slate-300 dark:text-emerald-100' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {step.summary}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {onSaveAndViewSketch && (
-            <button
-              type="button"
-              onClick={onSaveAndViewSketch}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-emerald-700 hover:bg-emerald-800 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>Save &amp; View Sketch</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onReset}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>New Blank Well</span>
-          </button>
-        </div>
-      </div>
-
       <div className="p-5">
         {/* ================================================================ */}
         {/* STEP 1: DEVIATION SURVEY                                         */}
@@ -1039,7 +960,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                   Well Identification, Elevation Datum (KB / GL / RKB) &amp; Hole Depths
                 </h4>
-                <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
+                <span className="text-[11px] font-mono tabular-nums text-teal-700 dark:text-teal-400 font-semibold">
                   Auto RKB = {computed.header.rkbFt} ft (KB − GL)
                 </span>
               </div>
@@ -1117,8 +1038,10 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     className={`${inputBase} font-mono`}
                   />
                 </div>
+              </div>
 
-                {/* Essential Datum & Depth Inputs */}
+              {/* Essential Datum, Hole Depths & Fluid Density */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     KB (ft) *
@@ -1142,7 +1065,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
+                  <label className="block text-[11px] font-semibold text-teal-700 dark:text-teal-400 mb-1">
                     RKB (ft) *
                   </label>
                   <input
@@ -1153,7 +1076,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     onChange={(e) =>
                       updateHeader('rkbFt', Math.max(0, Number(e.target.value) || 0))
                     }
-                    className={`${inputBase} font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800`}
+                    className={`${inputBase} font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-400 border-teal-300 dark:border-teal-800`}
                   />
                 </div>
                 <div>
@@ -1180,7 +1103,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    TD (ft TVD) / OH Size
+                    TD (TVD) / OH Size
                   </label>
                   <div className="grid grid-cols-2 gap-1.5">
                     <input
@@ -1200,12 +1123,8 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     />
                   </div>
                 </div>
-              </div>
-
-              {/* Document Sign-Off, Revision & Design Fluid Weight */}
-              <div className="mt-3 pt-3 border-t border-dashed border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Fluid Wt (ppg)
                   </label>
                   <input
@@ -1225,54 +1144,86 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     className={`${inputBase} font-mono tabular-nums`}
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Prepared By
-                  </label>
-                  <input
-                    type="text"
-                    value={model.header.preparedBy ?? ''}
-                    onChange={(e) => updateHeader('preparedBy', e.target.value)}
-                    placeholder="e.g. Eng. M. Samir"
-                    className={inputBase}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Reviewed By
-                  </label>
-                  <input
-                    type="text"
-                    value={model.header.reviewedBy ?? ''}
-                    onChange={(e) => updateHeader('reviewedBy', e.target.value)}
-                    placeholder="e.g. Sr. Prod. Eng."
-                    className={inputBase}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Approved By
-                  </label>
-                  <input
-                    type="text"
-                    value={model.header.approvedBy ?? ''}
-                    onChange={(e) => updateHeader('approvedBy', e.target.value)}
-                    placeholder="e.g. Ops. Manager"
-                    className={inputBase}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Revision / Doc No.
-                  </label>
-                  <input
-                    type="text"
-                    value={model.header.revision ?? ''}
-                    onChange={(e) => updateHeader('revision', e.target.value)}
-                    placeholder="e.g. Rev. 0"
-                    className={`${inputBase} font-mono`}
-                  />
-                </div>
+              </div>
+
+              {/* Collapsible Document Control / Sign-Off Accordion (Collapsed by default) */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDocControl((v) => !v)}
+                  aria-expanded={showDocControl}
+                  className="w-full px-3 py-2 bg-slate-50/70 dark:bg-slate-900/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      Document Control &amp; Sign-Off
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {docControlSummary || 'Optional Prepared By, Reviewed By, Approved By & Revision'}
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                    <span>{showDocControl ? 'Hide' : 'Edit'}</span>
+                    {showDocControl ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                </button>
+
+                {showDocControl && (
+                  <div className="p-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-white dark:bg-[#111622]">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Prepared By
+                      </label>
+                      <input
+                        type="text"
+                        value={model.header.preparedBy ?? ''}
+                        onChange={(e) => updateHeader('preparedBy', e.target.value)}
+                        placeholder="e.g. Eng. M. Samir"
+                        className={inputBase}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Reviewed By
+                      </label>
+                      <input
+                        type="text"
+                        value={model.header.reviewedBy ?? ''}
+                        onChange={(e) => updateHeader('reviewedBy', e.target.value)}
+                        placeholder="e.g. Sr. Prod. Eng."
+                        className={inputBase}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Approved By
+                      </label>
+                      <input
+                        type="text"
+                        value={model.header.approvedBy ?? ''}
+                        onChange={(e) => updateHeader('approvedBy', e.target.value)}
+                        placeholder="e.g. Ops. Manager"
+                        className={inputBase}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                        Revision / Doc No.
+                      </label>
+                      <input
+                        type="text"
+                        value={model.header.revision ?? ''}
+                        onChange={(e) => updateHeader('revision', e.target.value)}
+                        placeholder="e.g. Rev. 0"
+                        className={`${inputBase} font-mono`}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1283,38 +1234,41 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   Casing Architecture (Conductor · Surface · Intermediate · 7&quot; / 5&quot; Casing or Liner)
                 </h4>
                 <div className="flex items-center gap-2">
-                  <select
-                    value={pendingCasingSpecId ?? ''}
-                    onChange={(e) => {
-                      const specId = e.target.value;
-                      const spec = STANDARD_CASING_CATALOG.find((s) => s.id === specId);
-                      if (!spec) return;
-                      const last = model.casings[model.casings.length - 1];
-                      const nextShoe = last ? Math.min(Math.max(last.shoeDepthFt + 1200, model.header.tdMdFt), last.shoeDepthFt + 2000) : 3500;
-                      if (isLinerCapableSize(spec.size)) {
-                        const suggestedTol = last ? Math.max(0, last.shoeDepthFt - 300) : Math.max(0, nextShoe - 1500);
-                        setPendingCasingSpecId(spec.id);
-                        setPendingCasingShoeFt(nextShoe);
-                        setPendingLinerTolFt(suggestedTol);
-                      } else {
-                        addCasingFromSpec(spec.id, 'surface', 0, nextShoe);
-                      }
-                    }}
-                    className="px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200"
-                  >
-                    <option value="">+ Add Standard API 5CT Casing / Liner...</option>
-                    {STANDARD_CASING_CATALOG.map((spec) => (
-                      <option key={spec.id} value={spec.id}>
-                        {spec.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative">
+                    <select
+                      value={pendingCasingSpecId ?? ''}
+                      onChange={(e) => {
+                        const specId = e.target.value;
+                        const spec = STANDARD_CASING_CATALOG.find((s) => s.id === specId);
+                        if (!spec) return;
+                        const last = model.casings[model.casings.length - 1];
+                        const nextShoe = last ? Math.min(Math.max(last.shoeDepthFt + 1200, model.header.tdMdFt), last.shoeDepthFt + 2000) : 3500;
+                        if (isLinerCapableSize(spec.size)) {
+                          const suggestedTol = last ? Math.max(0, last.shoeDepthFt - 300) : Math.max(0, nextShoe - 1500);
+                          setPendingCasingSpecId(spec.id);
+                          setPendingCasingShoeFt(nextShoe);
+                          setPendingLinerTolFt(suggestedTol);
+                        } else {
+                          addCasingFromSpec(spec.id, 'surface', 0, nextShoe);
+                        }
+                      }}
+                      className={`${selectBase} w-64 text-slate-700 dark:text-slate-200`}
+                    >
+                      <option value="">+ Add Standard API 5CT Casing / Liner...</option>
+                      {STANDARD_CASING_CATALOG.map((spec) => (
+                        <option key={spec.id} value={spec.id}>
+                          {spec.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                  </div>
                   <button
                     type="button"
                     onClick={addCasingRow}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
                     <span>Custom Row</span>
                   </button>
                 </div>
@@ -1412,23 +1366,26 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             id={`editor-row-${csg.id}`}
                             className={
                               selectedElement?.id === csg.id
-                                ? 'bg-blue-50/90 dark:bg-blue-950/50 ring-2 ring-inset ring-blue-500'
+                                ? 'bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-inset ring-teal-600/60'
                                 : undefined
                             }
                           >
                             <td className="py-1.5 px-2">
-                              <select
-                                value=""
-                                onChange={(e) => applyStandardCasingSpec(csg.id, e.target.value)}
-                                className="w-full px-1.5 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300"
-                              >
-                                <option value="">Switch API...</option>
-                                {STANDARD_CASING_CATALOG.map((spec) => (
-                                  <option key={spec.id} value={spec.id}>
-                                    {spec.label}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="relative">
+                                <select
+                                  value=""
+                                  onChange={(e) => applyStandardCasingSpec(csg.id, e.target.value)}
+                                  className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-300 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                >
+                                  <option value="">Switch API...</option>
+                                  {STANDARD_CASING_CATALOG.map((spec) => (
+                                    <option key={spec.id} value={spec.id}>
+                                      {spec.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              </div>
                             </td>
                             <td className="py-1.5 px-2">
                               <div className="flex items-center gap-1.5">
@@ -1565,31 +1522,29 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
             {/* 2B-2. Open Hole Sections (Multi-Section Diameter-True Borehole) */}
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  Open Hole Sections (Multi-Section Borehole · Scaled to True Diameter)
-                </h4>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  {computed.openHoles.length} section{computed.openHoles.length === 1 ? '' : 's'} · Click <span className="font-bold text-blue-600">+</span> beside Hole Size to add
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Open Hole Sections (Multi-Section Borehole · Scaled to True Diameter)
+                  </h4>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    · {computed.openHoles.length} section{computed.openHoles.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={addOpenHoleRow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Open Hole</span>
+                </button>
               </div>
 
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-                      <th className="py-2 px-2 w-60">
-                        <div className="flex items-center gap-1.5">
-                          <span>Hole Size (in)</span>
-                          <button
-                            type="button"
-                            onClick={addOpenHoleRow}
-                            title="Add Open Hole Section"
-                            className="inline-flex items-center justify-center w-5 h-5 rounded bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer transition-colors"
-                          >
-                            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                          </button>
-                        </div>
-                      </th>
+                      <th className="py-2 px-2 w-64">Hole Size (in)</th>
                       <th className="py-2 px-2 w-28">Top (ft MD)</th>
                       <th className="py-2 px-2 w-28">Bottom (ft MD)</th>
                       <th className="py-2 px-2 w-20 text-right">Length</th>
@@ -1601,7 +1556,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     {computed.openHoles.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="py-3.5 text-center text-slate-400 text-xs">
-                          No open hole sections (cased to TD). Click the <strong className="text-blue-600">+</strong> button next to Hole Size to add an open hole section.
+                          No open hole sections (cased to TD). Click &ldquo;Add Open Hole&rdquo; above to add an open hole interval.
                         </td>
                       </tr>
                     ) : (
@@ -1643,22 +1598,25 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           >
                             <td className="py-1.5 px-2">
                               <div className="flex items-center gap-1.5">
-                                <select
-                                  value={matchedPreset?.size ?? ''}
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      updateOpenHoleRow(oh.id, { size: e.target.value });
-                                    }
-                                  }}
-                                  className="w-36 px-1.5 py-1 text-[11px] font-mono font-semibold bg-sky-50/70 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-900 dark:text-sky-100"
-                                >
-                                  <option value="">Custom size...</option>
-                                  {STANDARD_OPEN_HOLE_SIZES.map((s) => (
-                                    <option key={s.size} value={s.size}>
-                                      {s.size} · {s.typicalCasingInside}
-                                    </option>
-                                  ))}
-                                </select>
+                                <div className="relative w-40 shrink-0">
+                                  <select
+                                    value={matchedPreset?.size ?? ''}
+                                    onChange={(e) => {
+                                      if (e.target.value) {
+                                        updateOpenHoleRow(oh.id, { size: e.target.value });
+                                      }
+                                    }}
+                                    className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] font-mono font-semibold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                  >
+                                    <option value="">Custom size...</option>
+                                    {STANDARD_OPEN_HOLE_SIZES.map((s) => (
+                                      <option key={s.size} value={s.size}>
+                                        {s.size} · {s.typicalCasingInside}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
                                 <input
                                   type="text"
                                   value={oh.size}
@@ -1753,7 +1711,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 <button
                   type="button"
                   onClick={addPerfRow}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add Perforation Zone</span>
@@ -1792,7 +1750,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             id={`editor-row-${perf.id}`}
                             className={
                               selectedElement?.id === perf.id
-                                ? 'bg-blue-50/90 dark:bg-blue-950/50 ring-2 ring-inset ring-blue-500'
+                                ? 'bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-inset ring-teal-600/60'
                                 : undefined
                             }
                           >
@@ -1844,22 +1802,25 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             </td>
                             {model.sidetrack?.enabled && (
                               <td className="py-1.5 px-2">
-                                <select
-                                  value={perf.branch === 'sidetrack' ? 'sidetrack' : 'parent'}
-                                  onChange={(e) =>
-                                    updatePerfRow(perf.id, {
-                                      branch: e.target.value as HoleBranch,
-                                    })
-                                  }
-                                  className={`w-full px-1.5 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
-                                    perf.branch === 'sidetrack'
-                                      ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-400 text-teal-800 dark:text-teal-300'
-                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                                  }`}
-                                >
-                                  <option value="parent">Parent</option>
-                                  <option value="sidetrack">{model.sidetrack.label || 'ST-1'}</option>
-                                </select>
+                                <div className="relative">
+                                  <select
+                                    value={perf.branch === 'sidetrack' ? 'sidetrack' : 'parent'}
+                                    onChange={(e) =>
+                                      updatePerfRow(perf.id, {
+                                        branch: e.target.value as HoleBranch,
+                                      })
+                                    }
+                                    className={`w-full appearance-none pl-2 pr-7 py-1 text-[11px] font-semibold rounded-md border focus:outline-none focus:border-teal-600 cursor-pointer ${
+                                      perf.branch === 'sidetrack'
+                                        ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-400 text-teal-800 dark:text-teal-300'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    <option value="parent">Parent</option>
+                                    <option value="sidetrack">{model.sidetrack.label || 'ST-1'}</option>
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
                               </td>
                             )}
                             <td className="py-1.5 px-2">
@@ -1883,7 +1844,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                         className={`px-2 py-1 text-[11px] font-medium rounded-xs transition-colors cursor-pointer whitespace-nowrap ${
                                           active
                                             ? activeStyle
-                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                                         }`}
                                       >
                                         {st}
@@ -1918,28 +1879,21 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                   Downhole Plugs &amp; Isolation Barriers (PBTD · Bridge Plug · Tubing Plug · Retainer · Cement Plug)
                 </h4>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  Click <span className="font-bold text-blue-600">+</span> beside Plug Type to add &amp; pick API/OEM model &amp; size
-                </span>
+                <button
+                  type="button"
+                  onClick={() => addBarrierFromTemplate('bridge_plug')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Barrier</span>
+                </button>
               </div>
 
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-                      <th className="py-2 px-2 w-48">
-                        <div className="flex items-center gap-1.5">
-                          <span>Plug Type</span>
-                          <button
-                            type="button"
-                            onClick={() => addBarrierFromTemplate('bridge_plug')}
-                            title="Add Downhole Plug / Barrier"
-                            className="inline-flex items-center justify-center w-5 h-5 rounded bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer transition-colors"
-                          >
-                            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                          </button>
-                        </div>
-                      </th>
+                      <th className="py-2 px-2 w-48">Plug Type</th>
                       <th className="py-2 px-2 min-w-[300px]">Model / Size &amp; Label</th>
                       <th className="py-2 px-2 w-24">Top (ft MD)</th>
                       <th className="py-2 px-2 w-24">Bottom (ft)</th>
@@ -1955,7 +1909,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                     {computed.barriers.length === 0 ? (
                       <tr>
                         <td colSpan={model.sidetrack?.enabled ? 8 : 7} className="py-4 text-center text-slate-400 text-xs">
-                          No downhole plugs added. Click the <strong className="text-blue-600">+</strong> button beside Plug Type to add a Bridge Plug, Tubing Plug, Cement Retainer, or Cement Plug.
+                          No downhole plugs added. Click &ldquo;Add Barrier&rdquo; above to add a Bridge Plug, Tubing Plug, Cement Retainer, or Cement Plug.
                         </td>
                       </tr>
                     ) : (
@@ -1979,53 +1933,59 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             id={`editor-row-${bar.id}`}
                             className={
                               selectedElement?.id === bar.id
-                                ? 'bg-blue-50/90 dark:bg-blue-950/50 ring-2 ring-inset ring-blue-500'
+                                ? 'bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-inset ring-teal-600/60'
                                 : undefined
                             }
                           >
                             <td className="py-1.5 px-2">
-                              <select
-                                value={bar.kind}
-                                onChange={(e) =>
-                                  changeBarrierKind(
-                                    bar.id,
-                                    e.target.value as BarrierKind
-                                  )
-                                }
-                                className="w-full px-1.5 py-1 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-                              >
-                                {BARRIER_LIBRARY.map((bl) => (
-                                  <option key={bl.kind} value={bl.kind}>
-                                    {bl.shortLabel}
-                                  </option>
-                                ))}
-                              </select>
+                              <div className="relative">
+                                <select
+                                  value={bar.kind}
+                                  onChange={(e) =>
+                                    changeBarrierKind(
+                                      bar.id,
+                                      e.target.value as BarrierKind
+                                    )
+                                  }
+                                  className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                >
+                                  {BARRIER_LIBRARY.map((bl) => (
+                                    <option key={bl.kind} value={bl.kind}>
+                                      {bl.shortLabel}
+                                    </option>
+                                  ))}
+                                </select>
+                                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              </div>
                             </td>
                             <td className="py-1.5 px-2">
                               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
-                                <select
-                                  value={matchedSpec?.id ?? ''}
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      applyBarrierCatalogSpec(bar.id, e.target.value);
-                                    }
-                                  }}
-                                  title="Select standard API/OEM Plug Type & Size"
-                                  className="sm:w-56 shrink-0 px-1.5 py-1 text-[11px] font-medium bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-900 dark:text-sky-100"
-                                >
-                                  <option value="">
-                                    Select Type &amp; Size ({catalogSpecs.length})...
-                                  </option>
-                                  {Object.entries(groupedSpecs).map(([grp, specs]) => (
-                                    <optgroup key={grp} label={grp}>
-                                      {specs.map((sp) => (
-                                        <option key={sp.id} value={sp.id}>
-                                          {sp.label}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  ))}
-                                </select>
+                                <div className="relative sm:w-56 shrink-0">
+                                  <select
+                                    value={matchedSpec?.id ?? ''}
+                                    onChange={(e) => {
+                                      if (e.target.value) {
+                                        applyBarrierCatalogSpec(bar.id, e.target.value);
+                                      }
+                                    }}
+                                    title="Select standard API/OEM Plug Type & Size"
+                                    className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] font-medium bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                  >
+                                    <option value="">
+                                      Select Type &amp; Size ({catalogSpecs.length})...
+                                    </option>
+                                    {Object.entries(groupedSpecs).map(([grp, specs]) => (
+                                      <optgroup key={grp} label={grp}>
+                                        {specs.map((sp) => (
+                                          <option key={sp.id} value={sp.id}>
+                                            {sp.label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    ))}
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
                                 <input
                                   type="text"
                                   value={bar.label}
@@ -2076,22 +2036,25 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             </td>
                             {model.sidetrack?.enabled && (
                               <td className="py-1.5 px-2">
-                                <select
-                                  value={bar.branch === 'sidetrack' ? 'sidetrack' : 'parent'}
-                                  onChange={(e) =>
-                                    updateBarrierRow(bar.id, {
-                                      branch: e.target.value as HoleBranch,
-                                    })
-                                  }
-                                  className={`w-full px-1.5 py-1 text-[11px] font-semibold rounded border cursor-pointer ${
-                                    bar.branch === 'sidetrack'
-                                      ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-400 text-teal-800 dark:text-teal-300'
-                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                                  }`}
-                                >
-                                  <option value="parent">Parent</option>
-                                  <option value="sidetrack">{model.sidetrack.label || 'ST-1'}</option>
-                                </select>
+                                <div className="relative">
+                                  <select
+                                    value={bar.branch === 'sidetrack' ? 'sidetrack' : 'parent'}
+                                    onChange={(e) =>
+                                      updateBarrierRow(bar.id, {
+                                        branch: e.target.value as HoleBranch,
+                                      })
+                                    }
+                                    className={`w-full appearance-none pl-2 pr-7 py-1 text-[11px] font-semibold rounded-md border focus:outline-none focus:border-teal-600 cursor-pointer ${
+                                      bar.branch === 'sidetrack'
+                                        ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-400 text-teal-800 dark:text-teal-300'
+                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    <option value="parent">Parent</option>
+                                    <option value="sidetrack">{model.sidetrack.label || 'ST-1'}</option>
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
                               </td>
                             )}
                             <td className="py-1.5 px-2">
@@ -2130,47 +2093,59 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
         {activeTab === 'equipment' && (
           <div className="space-y-3">
             {/* Compact Default Size / Grade & Live String Summary Bar */}
-            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-md flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2.5">
+            <div className="px-3 py-2 bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-md flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                   Completion String (Top to Bottom)
                 </span>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Click <strong className="text-blue-600">+</strong> next to Tool Type to add &amp; choose any tool
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                  Lift: <strong className="text-slate-900 dark:text-slate-200">{computed.activeLiftType}</strong> · EOT: <strong className="text-slate-900 dark:text-slate-200">{computed.eotFt.toLocaleString()}&apos; MD</strong>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="inline-flex items-center gap-1.5 text-[11px]">
-                  <span className="text-slate-500 font-medium">Default Size:</span>
-                  <select
-                    value={selectedToolSize}
-                    onChange={(e) => setSelectedToolSize(e.target.value)}
-                    className="px-2 py-0.5 text-[11px] font-mono font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-                  >
-                    {STANDARD_TOOL_SIZES.map((s) => (
-                      <option key={s.size} value={s.size}>
-                        {s.size}
-                      </option>
-                    ))}
-                  </select>
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">Default Size:</span>
+                  <div className="relative">
+                    <select
+                      value={selectedToolSize}
+                      onChange={(e) => setSelectedToolSize(e.target.value)}
+                      className="appearance-none pl-2 pr-6 py-1 text-[11px] font-mono font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                    >
+                      {STANDARD_TOOL_SIZES.map((s) => (
+                        <option key={s.size} value={s.size}>
+                          {s.size}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                  </div>
                 </div>
                 <div className="inline-flex items-center gap-1.5 text-[11px]">
-                  <span className="text-slate-500 font-medium">Grade:</span>
-                  <select
-                    value={selectedToolGrade}
-                    onChange={(e) => setSelectedToolGrade(e.target.value)}
-                    className="px-2 py-0.5 text-[11px] font-mono font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-                  >
-                    {COMPLETION_MATERIAL_GRADES.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">Grade:</span>
+                  <div className="relative">
+                    <select
+                      value={selectedToolGrade}
+                      onChange={(e) => setSelectedToolGrade(e.target.value)}
+                      className="appearance-none pl-2 pr-6 py-1 text-[11px] font-mono font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                    >
+                      {COMPLETION_MATERIAL_GRADES.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                  </div>
                 </div>
-                <span className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 font-semibold">
-                  Lift: {computed.activeLiftType} · EOT: {computed.eotFt.toLocaleString()}&apos; MD
-                </span>
+                <button
+                  type="button"
+                  onClick={() => addEquipmentFromTemplate('tubing')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Component</span>
+                </button>
               </div>
             </div>
 
@@ -2305,20 +2280,20 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
               const tightest = driftCandidates[0];
               if (!tightest) return null;
               return (
-                <div className="mb-2 px-3 py-1.5 rounded-md border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/25 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex flex-wrap items-center gap-2 text-amber-950 dark:text-amber-200">
-                    <span className="font-bold uppercase tracking-wide text-[10px]">
-                      Tightest String Drift ID (Minimum Restriction):
+                <div className="mb-2 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-300">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Tightest String Drift ID:
                     </span>
-                    <span className="font-mono font-extrabold text-amber-900 dark:text-amber-300">
+                    <span className="font-mono font-bold text-teal-700 dark:text-teal-400 tabular-nums">
                       {tightest.dNum.toFixed(3)}&quot;
                     </span>
-                    <span className="text-amber-800/90 dark:text-amber-300/90">
+                    <span className="text-slate-500 dark:text-slate-400">
                       @ Item {tightest.row.itemNo} — {tightest.row.description} ({tightest.row.topDepthFt.toLocaleString()}&apos; MD)
                     </span>
                   </div>
-                  <span className="font-mono text-[10px] text-amber-800/80 dark:text-amber-400">
-                    Max pass-through tool OD must be &lt; {tightest.dNum.toFixed(3)}&quot;
+                  <span className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                    Max pass-through tool OD &lt; {tightest.dNum.toFixed(3)}&quot;
                   </span>
                 </div>
               );
@@ -2330,23 +2305,11 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
                     <th className="py-2 px-2 w-16">Order</th>
-                    <th className="py-2 px-2 w-44">
-                      <div className="flex items-center gap-1.5">
-                        <span>Tool Type</span>
-                        <button
-                          type="button"
-                          onClick={() => addEquipmentFromTemplate('tubing')}
-                          title="Add next completion component to string"
-                          className="inline-flex items-center justify-center w-5 h-5 rounded bg-blue-600 hover:bg-blue-700 text-white shadow-xs cursor-pointer transition-colors"
-                        >
-                          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                        </button>
-                      </div>
-                    </th>
+                    <th className="py-2 px-2 w-44">Tool Type</th>
                     <th className="py-2 px-2 w-14">Jts</th>
                     <th className="py-2 px-2">Description &amp; API / Giant / Global Picker</th>
                     <th className="py-2 px-2 w-18 text-right">Min ID</th>
-                    <th className="py-2 px-2 w-20 text-right text-amber-800 dark:text-amber-300">Drift ID</th>
+                    <th className="py-2 px-2 w-20 text-right text-slate-700 dark:text-slate-300">Drift ID</th>
                     <th className="py-2 px-2 w-18 text-right">Max OD</th>
                     <th className="py-2 px-2 w-22">Length (ft)</th>
                     <th className="py-2 px-2 w-22 text-right">Top (ft MD)</th>
@@ -2360,7 +2323,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                       id={`editor-row-${row.id}`}
                       className={
                         selectedElement?.id === row.id
-                          ? 'bg-blue-50/90 dark:bg-blue-950/50 ring-2 ring-inset ring-blue-500'
+                          ? 'bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-inset ring-teal-600/60'
                           : undefined
                       }
                     >
@@ -2403,86 +2366,89 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           </span>
                         ) : (
                           <div className="flex items-center gap-1">
-                            <select
-                              value={row.kind}
-                              onChange={(e) => {
-                                const nextKind = e.target.value as TubingComponentKind;
-                                if (nextKind === 'srp') {
-                                  activateSrpTemplate();
-                                  setActiveTab('pump_specs');
-                                  return;
-                                }
-                                const sized = buildSizedEquipmentFromCatalog(
-                                  nextKind,
-                                  selectedToolSize,
-                                  selectedToolGrade
-                                );
-                                const matchingSpecs = getStandardSpecsForKind(nextKind);
-                                const matchedTool =
-                                  matchingSpecs.find((s) => s.size === selectedToolSize) ??
-                                  matchingSpecs[0];
-                                const defaultPacker =
-                                  nextKind === 'packer' ? STANDARD_PACKER_CATALOG[0] : undefined;
-                                updateTubingRow(row.id, {
-                                  kind: nextKind,
-                                  colorHex: sized.colorHex,
-                                  description:
-                                    defaultPacker?.description ??
-                                    matchedTool?.description ??
-                                    sized.description,
-                                  minId: defaultPacker?.minId ?? matchedTool?.minId ?? sized.minId,
-                                  driftId:
-                                    defaultPacker?.driftIdIn ??
-                                    matchedTool?.driftIdIn ??
-                                    resolveToolDriftIdIn({
-                                      kind: nextKind,
-                                      description: matchedTool?.description ?? sized.description,
-                                      minId: matchedTool?.minId ?? sized.minId,
-                                      maxOd: matchedTool?.maxOd ?? sized.maxOd,
-                                    }),
-                                  maxOd: defaultPacker?.maxOd ?? matchedTool?.maxOd ?? sized.maxOd,
-                                  lengthFt:
-                                    defaultPacker?.lengthFt ??
-                                    matchedTool?.lengthFt ??
-                                    sized.lengthFt,
-                                  valveState: matchedTool?.valveState ?? sized.valveState,
-                                  packerProfile: defaultPacker?.packerProfile,
-                                  vendor: defaultPacker?.vendor ?? matchedTool?.vendor,
-                                  toolCode: defaultPacker?.code,
-                                  setMethod: defaultPacker?.settingMethod ?? matchedTool?.setMethod,
-                                  setPressurePsi: defaultPacker?.setPressurePsi,
-                                  setWeightNote: defaultPacker?.setWeightNote,
-                                  releaseMethod: defaultPacker?.releaseMethod ?? matchedTool?.releaseMethod,
-                                  releaseForceLbs: defaultPacker?.releaseForceLbs,
-                                  releasePressurePsi: defaultPacker?.releasePressurePsi,
-                                  shearPinInfo: defaultPacker?.shearPinInfo,
-                                  diffPressurePsi: defaultPacker?.diffPressurePsi,
-                                  maxTempF: defaultPacker?.maxTempF,
-                                  ...(nextKind === 'hanger'
-                                    ? { hangerType: 'esp_feedthrough' as const }
-                                    : {}),
-                                });
-                              }}
-                              className="w-full px-1.5 py-1 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-                            >
-                              {TOOL_CATEGORY_GROUPS.map((grp) => {
-                                const grpItems = EQUIPMENT_LIBRARY.filter(
-                                  (e) => e.category === grp.key
-                                );
-                                if (grpItems.length === 0) return null;
-                                return (
-                                  <optgroup key={grp.key} label={grp.label}>
-                                    {grpItems.map((eq) => (
-                                      <option key={eq.kind} value={eq.kind}>
-                                        {eq.kind === 'srp'
-                                          ? 'SRP (Configure in Pump Specs)'
-                                          : eq.shortLabel}
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                );
-                              })}
-                            </select>
+                            <div className="relative flex-1 min-w-0">
+                              <select
+                                value={row.kind}
+                                onChange={(e) => {
+                                  const nextKind = e.target.value as TubingComponentKind;
+                                  if (nextKind === 'srp') {
+                                    activateSrpTemplate();
+                                    setActiveTab('pump_specs');
+                                    return;
+                                  }
+                                  const sized = buildSizedEquipmentFromCatalog(
+                                    nextKind,
+                                    selectedToolSize,
+                                    selectedToolGrade
+                                  );
+                                  const matchingSpecs = getStandardSpecsForKind(nextKind);
+                                  const matchedTool =
+                                    matchingSpecs.find((s) => s.size === selectedToolSize) ??
+                                    matchingSpecs[0];
+                                  const defaultPacker =
+                                    nextKind === 'packer' ? STANDARD_PACKER_CATALOG[0] : undefined;
+                                  updateTubingRow(row.id, {
+                                    kind: nextKind,
+                                    colorHex: sized.colorHex,
+                                    description:
+                                      defaultPacker?.description ??
+                                      matchedTool?.description ??
+                                      sized.description,
+                                    minId: defaultPacker?.minId ?? matchedTool?.minId ?? sized.minId,
+                                    driftId:
+                                      defaultPacker?.driftIdIn ??
+                                      matchedTool?.driftIdIn ??
+                                      resolveToolDriftIdIn({
+                                        kind: nextKind,
+                                        description: matchedTool?.description ?? sized.description,
+                                        minId: matchedTool?.minId ?? sized.minId,
+                                        maxOd: matchedTool?.maxOd ?? sized.maxOd,
+                                      }),
+                                    maxOd: defaultPacker?.maxOd ?? matchedTool?.maxOd ?? sized.maxOd,
+                                    lengthFt:
+                                      defaultPacker?.lengthFt ??
+                                      matchedTool?.lengthFt ??
+                                      sized.lengthFt,
+                                    valveState: matchedTool?.valveState ?? sized.valveState,
+                                    packerProfile: defaultPacker?.packerProfile,
+                                    vendor: defaultPacker?.vendor ?? matchedTool?.vendor,
+                                    toolCode: defaultPacker?.code,
+                                    setMethod: defaultPacker?.settingMethod ?? matchedTool?.setMethod,
+                                    setPressurePsi: defaultPacker?.setPressurePsi,
+                                    setWeightNote: defaultPacker?.setWeightNote,
+                                    releaseMethod: defaultPacker?.releaseMethod ?? matchedTool?.releaseMethod,
+                                    releaseForceLbs: defaultPacker?.releaseForceLbs,
+                                    releasePressurePsi: defaultPacker?.releasePressurePsi,
+                                    shearPinInfo: defaultPacker?.shearPinInfo,
+                                    diffPressurePsi: defaultPacker?.diffPressurePsi,
+                                    maxTempF: defaultPacker?.maxTempF,
+                                    ...(nextKind === 'hanger'
+                                      ? { hangerType: 'esp_feedthrough' as const }
+                                      : {}),
+                                  });
+                                }}
+                                className="w-full appearance-none pl-2 pr-6 py-1 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                              >
+                                {TOOL_CATEGORY_GROUPS.map((grp) => {
+                                  const grpItems = EQUIPMENT_LIBRARY.filter(
+                                    (e) => e.category === grp.key
+                                  );
+                                  if (grpItems.length === 0) return null;
+                                  return (
+                                    <optgroup key={grp.key} label={grp.label}>
+                                      {grpItems.map((eq) => (
+                                        <option key={eq.kind} value={eq.kind}>
+                                          {eq.kind === 'srp'
+                                            ? 'SRP (Configure in Pump Specs)'
+                                            : eq.shortLabel}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  );
+                                })}
+                              </select>
+                              <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                            </div>
                             {row.kind === 'ssd' && (
                               <button
                                 type="button"
@@ -2493,8 +2459,8 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                 }
                                 className={`px-1.5 py-1 text-[10px] font-mono font-bold rounded border cursor-pointer shrink-0 ${
                                   row.valveState === 'open'
-                                    ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
-                                    : 'bg-orange-50 border-orange-300 text-orange-800'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
+                                    : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300'
                                 }`}
                                 title="Toggle SSD Open / Closed"
                               >
@@ -2611,127 +2577,139 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                 className={`${inputBase} flex-1`}
                               />
                               {row.kind === 'tubing' && (
-                                <select
-                                  value={matchedTubingSpec?.id ?? ''}
-                                  onChange={(e) => applyStandardTubingSpec(row.id, e.target.value)}
-                                  className="sm:w-52 px-1.5 py-1 text-[11px] bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-900 dark:text-sky-200 font-medium"
-                                >
-                                  <option value="">API 5CT Tubing Spec...</option>
-                                  {STANDARD_TUBING_CATALOG.map((spec) => (
-                                    <option key={spec.id} value={spec.id}>
-                                      {spec.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              {row.kind === 'hanger' && (
-                                <select
-                                  value={matchedHangerSpec?.id ?? ''}
-                                  onChange={(e) => applyStandardHangerSpec(row.id, e.target.value)}
-                                  className="sm:w-64 px-1.5 py-1 text-[11px] bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-900 dark:text-sky-200 font-medium"
-                                >
-                                  <option value="">API 6A Hanger (Size &amp; Thread)...</option>
-                                  {HANGER_GROUPS_PRECOMPUTED.map(({ group, items }) => (
-                                    <optgroup key={group} label={group}>
-                                      {items.map((h) => (
-                                        <option key={h.id} value={h.id}>
-                                          {h.label}
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  ))}
-                                </select>
-                              )}
-                              {row.kind === 'packer' && (
-                                <select
-                                  value={matchedPackerSpec?.id ?? ''}
-                                  onChange={(e) => applyStandardPackerSpec(row.id, e.target.value)}
-                                  className="sm:w-72 px-1.5 py-1 text-[11px] bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded text-amber-950 dark:text-amber-200 font-medium"
-                                >
-                                  <option value="">Select Packer (Giant · Global · ESP)...</option>
-                                  <optgroup label="Giant Oil Tools">
-                                    {giantPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="ESP Feed-Through / Bypass Packers">
-                                    {espBypassPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="Baker Hughes">
-                                    {bhPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="Halliburton">
-                                    {halPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="SLB (Schlumberger)">
-                                    {slbPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="Weatherford">
-                                    {wftPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                  <optgroup label="API 11D1 Standard Packers">
-                                    {apiPackers.map((p) => (
-                                      <option key={p.id} value={p.id}>
-                                        {p.label} · Drift {p.driftIdIn}&quot;
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                </select>
-                              )}
-                              {toolSpecs.length > 0 && (
-                                <select
-                                  value={matchedToolSpec?.id ?? ''}
-                                  onChange={(e) => applyStandardToolSpec(row.id, e.target.value)}
-                                  className="sm:w-60 px-1.5 py-1 text-[11px] bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-900 dark:text-sky-200 font-medium"
-                                >
-                                  <option value="">{apiCode} Standard Spec...</option>
-                                  {giantTools.length > 0 ? (
-                                    <>
-                                      <optgroup label="Giant Oil Tools">
-                                        {giantTools.map((spec) => (
-                                          <option key={spec.id} value={spec.id}>
-                                            {spec.label}
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                      <optgroup label={`${apiCode} Standard`}>
-                                        {apiTools.map((spec) => (
-                                          <option key={spec.id} value={spec.id}>
-                                            {spec.label}
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                    </>
-                                  ) : (
-                                    toolSpecs.map((spec) => (
+                                <div className="relative sm:w-52 shrink-0">
+                                  <select
+                                    value={matchedTubingSpec?.id ?? ''}
+                                    onChange={(e) => applyStandardTubingSpec(row.id, e.target.value)}
+                                    className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 font-medium focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                  >
+                                    <option value="">API 5CT Tubing Spec...</option>
+                                    {STANDARD_TUBING_CATALOG.map((spec) => (
                                       <option key={spec.id} value={spec.id}>
                                         {spec.label}
                                       </option>
-                                    ))
-                                  )}
-                                </select>
+                                    ))}
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
+                              )}
+                              {row.kind === 'hanger' && (
+                                <div className="relative sm:w-64 shrink-0">
+                                  <select
+                                    value={matchedHangerSpec?.id ?? ''}
+                                    onChange={(e) => applyStandardHangerSpec(row.id, e.target.value)}
+                                    className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 font-medium focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                  >
+                                    <option value="">API 6A Hanger (Size &amp; Thread)...</option>
+                                    {HANGER_GROUPS_PRECOMPUTED.map(({ group, items }) => (
+                                      <optgroup key={group} label={group}>
+                                        {items.map((h) => (
+                                          <option key={h.id} value={h.id}>
+                                            {h.label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    ))}
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
+                              )}
+                              {row.kind === 'packer' && (
+                                <div className="relative sm:w-72 shrink-0">
+                                  <select
+                                    value={matchedPackerSpec?.id ?? ''}
+                                    onChange={(e) => applyStandardPackerSpec(row.id, e.target.value)}
+                                    className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 font-medium focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                  >
+                                    <option value="">Select Packer (Giant · Global · ESP)...</option>
+                                    <optgroup label="Giant Oil Tools">
+                                      {giantPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="ESP Feed-Through / Bypass Packers">
+                                      {espBypassPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Baker Hughes">
+                                      {bhPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Halliburton">
+                                      {halPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="SLB (Schlumberger)">
+                                      {slbPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Weatherford">
+                                      {wftPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="API 11D1 Standard Packers">
+                                      {apiPackers.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.label} · Drift {p.driftIdIn}&quot;
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
+                              )}
+                              {toolSpecs.length > 0 && (
+                                <div className="relative sm:w-60 shrink-0">
+                                  <select
+                                    value={matchedToolSpec?.id ?? ''}
+                                    onChange={(e) => applyStandardToolSpec(row.id, e.target.value)}
+                                    className="w-full appearance-none pl-2 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-800 dark:text-slate-100 font-medium focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                  >
+                                    <option value="">{apiCode} Standard Spec...</option>
+                                    {giantTools.length > 0 ? (
+                                      <>
+                                        <optgroup label="Giant Oil Tools">
+                                          {giantTools.map((spec) => (
+                                            <option key={spec.id} value={spec.id}>
+                                              {spec.label}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                        <optgroup label={`${apiCode} Standard`}>
+                                          {apiTools.map((spec) => (
+                                            <option key={spec.id} value={spec.id}>
+                                              {spec.label}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      </>
+                                    ) : (
+                                      toolSpecs.map((spec) => (
+                                        <option key={spec.id} value={spec.id}>
+                                          {spec.label}
+                                        </option>
+                                      ))
+                                    )}
+                                  </select>
+                                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                                </div>
                               )}
                             </div>
                           );
@@ -2906,27 +2884,30 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                           const seatMode: SrpSeatMode = row.srpSeatMode ?? 'bottom_hold_down';
                           const linkedPsn = psnList.find((p) => p.id === row.seatedPsnId);
                           return (
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 pt-1 border-t border-violet-200/70 dark:border-violet-800/70">
-                              <span className="text-[10px] font-bold text-violet-800 dark:text-violet-300 uppercase tracking-wide">
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">
                                 Seated PSN:
                               </span>
-                              <select
-                                value={linkedPsn?.id ?? ''}
-                                onChange={(e) =>
-                                  seatExistingSrpAtPsn(row.id, e.target.value, seatMode)
-                                }
-                                className="px-1.5 py-0.5 text-[11px] font-medium bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded text-amber-950 dark:text-amber-200"
-                              >
-                                <option value="">
-                                  {psnList.length === 0 ? 'No PSN in string...' : '— Select PSN to seat —'}
-                                </option>
-                                {psnList.map((p, pIdx) => (
-                                  <option key={p.id} value={p.id}>
-                                    PSN #{pIdx + 1} (Item {p.itemNo}) · {p.description} @ {p.topDepthFt.toLocaleString()}&apos; MD
+                              <div className="relative">
+                                <select
+                                  value={linkedPsn?.id ?? ''}
+                                  onChange={(e) =>
+                                    seatExistingSrpAtPsn(row.id, e.target.value, seatMode)
+                                  }
+                                  className="appearance-none pl-2 pr-7 py-0.5 text-[11px] font-medium bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 cursor-pointer"
+                                >
+                                  <option value="">
+                                    {psnList.length === 0 ? 'No PSN in string...' : '— Select PSN to seat —'}
                                   </option>
-                                ))}
-                                <option value="__create_psn__">+ Auto-Create New PSN &amp; Seat Here</option>
-                              </select>
+                                  {psnList.map((p, pIdx) => (
+                                    <option key={p.id} value={p.id}>
+                                      PSN #{pIdx + 1} (Item {p.itemNo}) · {p.description} @ {p.topDepthFt.toLocaleString()}&apos; MD
+                                    </option>
+                                  ))}
+                                  <option value="__create_psn__">+ Auto-Create New PSN &amp; Seat Here</option>
+                                </select>
+                                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2941,7 +2922,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                   }
                                 }}
                                 title="Switch between Bottom Hold-Down (pump seated above/into PSN) and Top Hold-Down (pump hanging below PSN)"
-                                className="px-2 py-0.5 text-[10.5px] font-mono font-bold rounded border border-violet-300 dark:border-violet-700 bg-violet-100/90 dark:bg-violet-900/50 text-violet-900 dark:text-violet-200 hover:bg-violet-200/80 cursor-pointer whitespace-nowrap"
+                                className="px-2 py-0.5 text-[10.5px] font-mono font-semibold rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                               >
                                 {seatMode === 'bottom_hold_down'
                                   ? '↑ Bottom HD (Above PSN)'
@@ -3040,7 +3021,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                       <button
                         type="button"
                         onClick={() => addEquipmentFromTemplate('tubing')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-teal-700 dark:text-teal-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md cursor-pointer transition-colors"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Add Next Component to String</span>
@@ -3080,120 +3061,182 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
 
           return (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-md">
+            {/* Row 1: Enable Toggle & Artificial Lift Template Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-md">
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={currentPumpSpecs.enabled}
                   onChange={(e) => updatePumpSpecs({ enabled: e.target.checked })}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
+                  className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
                 />
-                <span>Include Pump Specification Table on Sketch &amp; All Exports</span>
+                <span>Include Pump Specification Table on Sketch &amp; Exports</span>
               </label>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div
-                  className="inline-flex items-center rounded border border-slate-300 dark:border-slate-700 overflow-hidden"
-                  role="group"
-                  aria-label="Artificial Lift Template"
+              <div
+                className="inline-flex items-center p-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                role="group"
+                aria-label="Artificial Lift Template"
+              >
+                <button
+                  type="button"
+                  onClick={() => updatePumpSpecs(createDefaultPumpSpecs())}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    activePumpLift === 'esp'
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
                 >
+                  ESP
+                </button>
+                <button
+                  type="button"
+                  onClick={activateSrpTemplate}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    activePumpLift === 'srp'
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  SRP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updatePumpSpecs(createDefaultPcpSpecs())}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    activePumpLift === 'pcp'
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  PCP
+                </button>
+              </div>
+            </div>
+
+            {!currentPumpSpecs.enabled ? (
+              <div className="py-10 px-6 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-md bg-slate-50/40 dark:bg-slate-900/20 space-y-3">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Pump Specification Table is Optional &amp; Currently Disabled
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                    Enable this section to include a detailed ESP assembly, Sucker Rod string &amp; SRP insert pump, or PCP equipment breakdown on the wellbore sketch and exports.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => updatePumpSpecs({ enabled: true })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Enable Pump Specification Table</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => updatePumpSpecs(createDefaultPumpSpecs())}
-                    className={`px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
-                      activePumpLift === 'esp'
-                        ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    ESP Template
+                    Load ESP Template
                   </button>
                   <button
                     type="button"
                     onClick={activateSrpTemplate}
-                    className={`px-2.5 py-1 text-xs font-semibold border-l border-slate-300 dark:border-slate-700 transition-colors cursor-pointer ${
-                      activePumpLift === 'srp'
-                        ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    SRP Template
+                    Load SRP Template
                   </button>
                   <button
                     type="button"
                     onClick={() => updatePumpSpecs(createDefaultPcpSpecs())}
-                    className={`px-2.5 py-1 text-xs font-semibold border-l border-slate-300 dark:border-slate-700 transition-colors cursor-pointer ${
-                      activePumpLift === 'pcp'
-                        ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    PCP Template
+                    Load PCP Template
                   </button>
                 </div>
+              </div>
+            ) : (
+            <>
+            {/* Row 2: Quick-Add Component & String Sync Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-72 sm:w-80">
+                  <select
+                    value=""
+                    aria-label="Quick-Add Pump Component"
+                    onChange={(e) => {
+                      const preset = liftPartOptions.find((p) => p.id === e.target.value);
+                      if (!preset) return;
+                      const inferredSeatMode: SrpSeatMode | undefined =
+                        activePumpLift === 'srp'
+                          ? /top cup|top mech|top hold-down|\brwa|\brha/i.test(`${preset.label} ${preset.item}`)
+                            ? 'top_hold_down'
+                            : /bot cup|bot mech|bottom hold-down|\brwb|\brhb|\brwt|\brht/i.test(`${preset.label} ${preset.item}`)
+                            ? 'bottom_hold_down'
+                            : undefined
+                          : undefined;
+                      const inferredStdLen =
+                        activePumpLift === 'srp' || activePumpLift === 'pcp'
+                          ? inferStandardRodLengthFt(preset.item, preset.lengthFt)
+                          : undefined;
+                      const rowIsRod = isRodCountablePumpRow({ item: preset.item, tag: preset.tag });
+                      updatePumpSpecs({
+                        enabled: true,
+                        ...(inferredSeatMode ? { srpSeatMode: inferredSeatMode } : {}),
+                        rows: [
+                          ...currentPumpSpecs.rows,
+                          {
+                            id: `ps-${Date.now()}`,
+                            item: preset.item,
+                            ...(inferredStdLen !== undefined
+                              ? {
+                                  qty: 1,
+                                  unitLengthFt: inferredStdLen,
+                                  lengthFt: rowIsRod ? inferredStdLen : preset.lengthFt,
+                                }
+                              : { lengthFt: preset.lengthFt }),
+                            highlightHex: preset.highlightHex ?? '',
+                            tag: preset.tag ?? 'New',
+                          },
+                        ],
+                      });
+                    }}
+                    className={`${selectBase} font-medium`}
+                  >
+                    <option value="">{liftMeta.quickAddPlaceholder}</option>
+                    {liftPartGroups.map((group) => (
+                      <optgroup key={group} label={group}>
+                        {liftPartOptions
+                          .filter((p) => p.group === group)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.label} ({p.lengthFt} ft)
+                            </option>
+                          ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                </div>
 
-                <select
-                  value=""
-                  aria-label="Quick-Add Pump Component"
-                  onChange={(e) => {
-                    const preset = liftPartOptions.find((p) => p.id === e.target.value);
-                    if (!preset) return;
-                    const inferredSeatMode: SrpSeatMode | undefined =
-                      activePumpLift === 'srp'
-                        ? /top cup|top mech|top hold-down|\brwa|\brha/i.test(`${preset.label} ${preset.item}`)
-                          ? 'top_hold_down'
-                          : /bot cup|bot mech|bottom hold-down|\brwb|\brhb|\brwt|\brht/i.test(`${preset.label} ${preset.item}`)
-                          ? 'bottom_hold_down'
-                          : undefined
-                        : undefined;
-                    const inferredStdLen =
-                      activePumpLift === 'srp' || activePumpLift === 'pcp'
-                        ? inferStandardRodLengthFt(preset.item, preset.lengthFt)
-                        : undefined;
-                    const rowIsRod = isRodCountablePumpRow({ item: preset.item, tag: preset.tag });
-                    updatePumpSpecs({
-                      enabled: true,
-                      ...(inferredSeatMode ? { srpSeatMode: inferredSeatMode } : {}),
-                      rows: [
-                        ...currentPumpSpecs.rows,
-                        {
-                          id: `ps-${Date.now()}`,
-                          item: preset.item,
-                          ...(inferredStdLen !== undefined
-                            ? {
-                                qty: 1,
-                                unitLengthFt: inferredStdLen,
-                                lengthFt: rowIsRod ? inferredStdLen : preset.lengthFt,
-                              }
-                            : { lengthFt: preset.lengthFt }),
-                          highlightHex: preset.highlightHex ?? '',
-                          tag: preset.tag ?? 'New',
-                        },
-                      ],
-                    });
-                  }}
-                  className="max-w-[320px] px-2 py-1 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-800 dark:text-slate-200"
+                <button
+                  type="button"
+                  onClick={addPumpSpecRow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap transition-colors"
                 >
-                  <option value="">{liftMeta.quickAddPlaceholder}</option>
-                  {liftPartGroups.map((group) => (
-                    <optgroup key={group} label={group}>
-                      {liftPartOptions
-                        .filter((p) => p.group === group)
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label} ({p.lengthFt} ft)
-                          </option>
-                        ))}
-                    </optgroup>
-                  ))}
-                </select>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Custom Part</span>
+                </button>
+              </div>
 
+              <div className="flex flex-wrap items-center gap-2">
                 {computed.espLengthAutoLinked && activePumpLift === 'esp' ? (
-                  <span className="px-2.5 py-1 text-xs font-semibold rounded bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 whitespace-nowrap">
+                  <span className="text-[11px] font-mono font-semibold text-teal-700 dark:text-teal-400 whitespace-nowrap">
                     Auto-Synced → ESP: {computed.pumpSpecsTotalFt.toFixed(2)} ft
                   </span>
                 ) : activePumpLift === 'srp' && computed.pumpSpecsSrp ? (
-                  <span className="px-2.5 py-1 text-xs font-semibold rounded bg-violet-50 dark:bg-violet-950/40 border border-violet-300 dark:border-violet-700 text-violet-800 dark:text-violet-200 whitespace-nowrap">
+                  <span className="text-[11px] font-mono font-semibold text-teal-700 dark:text-teal-400 whitespace-nowrap">
                     {computed.pumpSpecsSrp.rodSummary
                       ? `${computed.pumpSpecsSrp.rodSummary} → PSN #${computed.pumpSpecsSrp.targetPsn.itemNo} (${computed.pumpSpecsSrp.targetPsn.topDepthFt.toLocaleString()}' MD)`
                       : `Rod String + SRP → Seated @ PSN #${computed.pumpSpecsSrp.targetPsn.itemNo} (${computed.pumpSpecsSrp.targetPsn.topDepthFt.toLocaleString()}' MD)`}
@@ -3202,20 +3245,11 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   <button
                     type="button"
                     onClick={syncPumpSpecTotalToTubing}
-                    className="px-2.5 py-1 text-xs font-medium rounded bg-blue-700 hover:bg-blue-800 text-white cursor-pointer whitespace-nowrap"
+                    className="px-2.5 py-1 text-xs font-semibold rounded-md bg-teal-700 hover:bg-teal-800 text-white cursor-pointer whitespace-nowrap transition-colors"
                   >
                     Sync ({computed.pumpSpecsTotalFt.toFixed(2)} ft) → Pump Row
                   </button>
                 ) : null}
-
-                <button
-                  type="button"
-                  onClick={addPumpSpecRow}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded bg-slate-900 hover:bg-slate-800 text-white cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Part</span>
-                </button>
               </div>
             </div>
 
@@ -3232,19 +3266,19 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
 
               if (psnRows.length === 0) {
                 return (
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50/90 dark:bg-amber-950/30">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25">
                     <div>
-                      <div className="text-xs font-bold text-amber-950 dark:text-amber-100">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         No Pump Seating Nipple (PSN) in Tubing String
                       </div>
-                      <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5">
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
                         The Sucker Rod String &amp; SRP Insert Pump draw from Surface down to a PSN inside the tubing. Add a PSN to seat the pump automatically.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={addPsnAndSeatPumpSpecsSrp}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 rounded-md cursor-pointer whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Add PSN to Tubing &amp; Seat SRP</span>
@@ -3254,29 +3288,29 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
               }
 
               return (
-                <div className="p-3 rounded-md border border-violet-300 dark:border-violet-700 bg-violet-50/80 dark:bg-violet-950/30 space-y-2.5">
+                <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-bold text-violet-950 dark:text-violet-100">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         {psnRows.length === 1
                           ? `SRP Auto-Seated at PSN #${psnRows[0].itemNo} (${psnRows[0].description} @ ${psnRows[0].topDepthFt.toLocaleString()}' MD)`
                           : `Select Target PSN for Sucker Rod String & SRP Pump (${psnRows.length} PSNs in String)`}
                       </div>
-                      <p className="text-[11px] text-violet-800/90 dark:text-violet-300 mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {psnRows.length === 1
                           ? 'Rod string runs inside tubing (behind tools) from Surface to this PSN and hangs the scaled SRP pump cleanly (tubing EOT unchanged).'
                           : 'Choose which PSN the Sucker Rod String runs to and where the scaled SRP pump hangs on the sketch & exports.'}
                       </p>
                     </div>
 
-                    <div className="inline-flex items-center rounded border border-violet-300 dark:border-violet-700 bg-white dark:bg-slate-900 p-0.5 shrink-0">
+                    <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => updatePumpSpecs({ srpSeatMode: 'top_hold_down' })}
                         className={`px-2 py-1 text-[11px] font-semibold rounded-xs cursor-pointer transition-colors ${
                           activeSeatMode === 'top_hold_down'
-                            ? 'bg-violet-700 text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                            ? 'bg-teal-700 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
                         ↓ Top HD (Hung Below PSN · RWAC/RHAC)
@@ -3286,8 +3320,8 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                         onClick={() => updatePumpSpecs({ srpSeatMode: 'bottom_hold_down' })}
                         className={`px-2 py-1 text-[11px] font-semibold rounded-xs cursor-pointer transition-colors ${
                           activeSeatMode === 'bottom_hold_down'
-                            ? 'bg-violet-700 text-white'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                            ? 'bg-teal-700 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
                         ↑ Bottom HD (Seated Above PSN · RWBC/RWBM)
@@ -3310,24 +3344,24 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                                 srpSeatMode: activeSeatMode,
                               })
                             }
-                            className={`text-left p-2 rounded border transition-all cursor-pointer ${
+                            className={`text-left p-2 rounded-md border transition-all cursor-pointer ${
                               isPicked
-                                ? 'border-violet-600 bg-white dark:bg-slate-900 ring-2 ring-violet-500/35 shadow-xs'
-                                : 'border-violet-200 dark:border-violet-800/70 bg-white/75 dark:bg-slate-900/60 hover:border-violet-400'
+                                ? 'border-teal-600 bg-white dark:bg-slate-900 ring-1 ring-teal-600/35'
+                                : 'border-slate-200 dark:border-slate-700 bg-white/75 dark:bg-slate-900/60 hover:border-slate-300 dark:hover:border-slate-600'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                                <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-mono text-[10px]">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                                <span className="font-mono text-[10px] text-teal-700 dark:text-teal-400">
                                   PSN #{psn.itemNo}
                                 </span>
                                 <span className="truncate max-w-[155px]">{psn.description}</span>
                               </span>
                               {isPicked && (
-                                <Check className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                                <Check className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
                               )}
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-slate-600 dark:text-slate-400">
+                            <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
                               <span>Depth: {psn.topDepthFt.toLocaleString()}&apos; MD</span>
                               <span>OD {psn.maxOd}&quot;</span>
                             </div>
@@ -3362,30 +3396,33 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  <select
-                    value={matchedSurfaceSpec?.id ?? ''}
-                    aria-label={liftMeta.fieldLabel}
-                    onChange={(e) => {
-                      const picked = liftSurfaceOptions.find((o) => o.id === e.target.value);
-                      if (picked) {
-                        updatePumpSpecs({ sideNote: picked.value });
-                      }
-                    }}
-                    className="w-full px-2 py-1 text-xs font-medium bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-sky-950 dark:text-sky-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35"
-                  >
-                    <option value="">{liftMeta.selectPlaceholder}</option>
-                    {liftSurfaceGroups.map((group) => (
-                      <optgroup key={group} label={group}>
-                        {liftSurfaceOptions
-                          .filter((o) => o.group === group)
-                          .map((o) => (
-                            <option key={o.id} value={o.id}>
-                              {o.label}
-                            </option>
-                          ))}
-                      </optgroup>
-                    ))}
-                  </select>
+                  <div className="relative">
+                    <select
+                      value={matchedSurfaceSpec?.id ?? ''}
+                      aria-label={liftMeta.fieldLabel}
+                      onChange={(e) => {
+                        const picked = liftSurfaceOptions.find((o) => o.id === e.target.value);
+                        if (picked) {
+                          updatePumpSpecs({ sideNote: picked.value });
+                        }
+                      }}
+                      className={`${selectBase} font-medium`}
+                    >
+                      <option value="">{liftMeta.selectPlaceholder}</option>
+                      {liftSurfaceGroups.map((group) => (
+                        <optgroup key={group} label={group}>
+                          {liftSurfaceOptions
+                            .filter((o) => o.group === group)
+                            .map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.label}
+                              </option>
+                            ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                  </div>
                   <input
                     type="text"
                     value={currentPumpSpecs.sideNote}
@@ -3640,7 +3677,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                         </td>
                         {showRodQtyCols && (
                           <>
-                            <td className="py-2 px-2 text-center font-mono text-violet-700 dark:text-violet-300 tabular-nums">
+                            <td className="py-2 px-2 text-center font-mono text-teal-700 dark:text-teal-400 tabular-nums">
                               {totalCountableRodQty > 0 ? `${totalCountableRodQty.toLocaleString()} rods` : '—'}
                             </td>
                             <td className="py-2 px-2 text-right text-[10px] font-normal text-slate-500">
@@ -3648,7 +3685,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                             </td>
                           </>
                         )}
-                        <td className="py-2 px-2 text-right font-mono text-blue-700 dark:text-blue-400 tabular-nums">
+                        <td className="py-2 px-2 text-right font-mono text-teal-700 dark:text-teal-400 tabular-nums">
                           {computed.pumpSpecsTotalFt.toFixed(2)} ft
                         </td>
                         <td colSpan={2} className="py-2 px-2 text-[11px] font-normal text-slate-500">
@@ -3660,13 +3697,15 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
                 </div>
               );
             })()}
+            </>
+            )}
           </div>
           );
         })()}
       </div>
 
       {/* Persistent Step Navigation & Apply Bar */}
-      <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
           <span className="font-mono font-semibold text-slate-900 dark:text-white">
             Well {computed.header.well}
@@ -3680,7 +3719,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
             EOT {computed.eotFt.toLocaleString()}&apos; MD
           </span>
           {saveFeedback && (
-            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 ml-1">
+            <span className="inline-flex items-center gap-1 font-semibold text-teal-700 dark:text-teal-400 ml-1">
               <Check className="w-3.5 h-3.5" />
               {saveFeedback}
             </span>
@@ -3692,7 +3731,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
             <button
               type="button"
               onClick={() => selectTab(steps[currentStepIdx - 1].id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back: {steps[currentStepIdx - 1].label}</span>
@@ -3702,7 +3741,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
             <button
               type="button"
               onClick={() => selectTab(steps[currentStepIdx + 1].id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
             >
               <span>Next: {steps[currentStepIdx + 1].label}</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -3712,7 +3751,7 @@ export const CompletionLiveEditor: React.FC<CompletionLiveEditorProps> = ({
               <button
                 type="button"
                 onClick={onSaveAndViewSketch}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-emerald-700 hover:bg-emerald-800 text-white transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-teal-700 hover:bg-teal-800 text-white transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save &amp; View Sketch</span>

@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ClipboardPaste,
   GitBranch,
   Plus,
@@ -62,7 +63,13 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
   );
 
   const inputBase =
-    'w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35 font-mono tabular-nums';
+    'w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20 font-mono tabular-nums transition-colors';
+
+  const cellInputBase =
+    'w-full px-1.5 py-0.5 text-xs font-mono tabular-nums text-right bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-teal-600 dark:focus:border-teal-400 focus:bg-white dark:focus:bg-slate-900 rounded text-slate-900 dark:text-slate-100 focus:outline-none transition-colors';
+
+  const selectBase =
+    'w-full appearance-none pl-2.5 pr-7 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20 cursor-pointer transition-colors';
 
   const commitSurvey = (
     nextStations: SurveyStationInput[],
@@ -445,38 +452,42 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
   return (
     <div className="space-y-5">
       {/* Auto-Detected Trajectory Profile + VS Azimuth Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/20">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-700 text-white font-semibold text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+          <span className="font-semibold text-teal-700 dark:text-teal-400">
             {detectedProfile.typeLabel}
           </span>
-          <span className="text-slate-700 dark:text-slate-200 font-medium">
+          <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+          <span className="text-slate-800 dark:text-slate-200 font-medium font-mono tabular-nums">
             {detectedProfile.summary}
           </span>
-          <span className="text-slate-400">·</span>
-          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
-            Auto-drawn directly from your survey stations (MD · INC · AZI)
+          <span className="hidden xl:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+          <span className="hidden xl:inline text-[11px] text-slate-500 dark:text-slate-400">
+            Minimum Curvature (MD · INC · AZI)
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              VS Plane Azimuth:
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              VS Azimuth:
             </span>
-            <select
-              value={model.vsAzimuthMode}
-              onChange={(e) =>
-                onChange({
-                  ...model,
-                  vsAzimuthMode: e.target.value as 'auto' | 'manual',
-                })
-              }
-              className="px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-            >
-              <option value="auto">Auto ({trajectory.closureAziDeg.toFixed(1)}°)</option>
-              <option value="manual">Manual (°)</option>
-            </select>
+            <div className="relative">
+              <select
+                value={model.vsAzimuthMode}
+                onChange={(e) =>
+                  onChange({
+                    ...model,
+                    vsAzimuthMode: e.target.value as 'auto' | 'manual',
+                  })
+                }
+                className={selectBase}
+              >
+                <option value="auto">Auto ({trajectory.closureAziDeg.toFixed(1)}°)</option>
+                <option value="manual">Manual (°)</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+            </div>
             {model.vsAzimuthMode === 'manual' && (
               <input
                 type="number"
@@ -487,7 +498,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                     vsAzimuthDeg: Number(e.target.value) || 0,
                   })
                 }
-                className="w-16 px-2 py-1 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                className="w-16 px-2 py-1 text-xs font-mono tabular-nums rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400"
               />
             )}
           </div>
@@ -495,20 +506,20 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
           <button
             type="button"
             onClick={syncHeaderFromSurvey}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <RefreshCw className="w-3 h-3" />
-            <span>Sync TD/TVD to Header</span>
+            <RefreshCw className="w-3 h-3 text-teal-700 dark:text-teal-400" />
+            <span>Sync TD/TVD</span>
           </button>
         </div>
       </div>
 
-      {/* Paste from Excel / Upload CSV Box */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      {/* Paste from Excel / Upload CSV Box + Frameless Spreadsheet Station Table */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              Paste Deviation Survey (Excel / CSV: MD · INC · AZI)
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Import Survey (MD · INC · AZI)
             </label>
             <input
               ref={fileInputRef}
@@ -520,86 +531,95 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3 h-3" />
-              <span>Upload CSV/TXT</span>
+              <span>Upload CSV / TXT</span>
             </button>
           </div>
           <textarea
-            rows={6}
+            rows={7}
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
             placeholder={`Paste 3 columns directly from Excel:\nMD(ft)   INC(deg)   AZI(deg)\n0        0.0        0.0\n2000     1.2        115.0\n3500     24.5       120.0\n6750     38.0       124.0`}
-            className="w-full p-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/35"
+            className="w-full p-2.5 text-xs font-mono bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20 transition-colors"
           />
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               disabled={!pasteText.trim()}
               onClick={() => applyParsedText(pasteText)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white disabled:opacity-45 transition-colors cursor-pointer whitespace-nowrap"
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
-              <span>Apply Survey &amp; Redraw Trajectory</span>
+              <span>Apply Survey &amp; Redraw</span>
             </button>
             {importFeedback && (
-              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+              <span className="text-[11px] text-teal-700 dark:text-teal-400 font-medium">
                 {importFeedback}
               </span>
             )}
           </div>
         </div>
 
-        {/* Editable Station Table with Live Minimum Curvature Output */}
+        {/* Editable Station Table with Frameless Spreadsheet Cells */}
         <div className="lg:col-span-7 flex flex-col">
-          <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              Survey Stations ({model.survey.length} stations · Auto-calculates TVD, N/S, E/W, VS, DLS)
-            </span>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                Survey Stations
+              </span>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                {model.survey.length} pts (TVD · VS · DLS)
+              </span>
+            </div>
             <button
               type="button"
               onClick={addStation}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add Station</span>
             </button>
           </div>
 
-          <div className="overflow-auto max-h-[420px] border border-slate-200 dark:border-slate-800 rounded-md">
+          <div className="overflow-auto max-h-[420px] border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-[#111622]">
             <table className="w-full text-right border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 <tr>
-                  <th className="py-1.5 px-1.5 text-center w-9">#</th>
-                  <th className="py-1.5 px-2">MD (ft)</th>
-                  <th className="py-1.5 px-2">INC (°)</th>
-                  <th className="py-1.5 px-2">AZI (°)</th>
-                  <th className="py-1.5 px-2">TVD (ft)</th>
-                  <th className="py-1.5 px-2">VS (ft)</th>
-                  <th className="py-1.5 px-2">DLS</th>
-                  <th className="py-1.5 px-1.5 w-8" />
+                  <th className="py-2 px-1.5 text-center w-9 font-medium">#</th>
+                  <th className="py-2 px-2 font-medium">MD (ft)</th>
+                  <th className="py-2 px-2 font-medium">INC (°)</th>
+                  <th className="py-2 px-2 font-medium">AZI (°)</th>
+                  <th className="py-2 px-2 font-medium">TVD (ft)</th>
+                  <th className="py-2 px-2 font-medium">VS (ft)</th>
+                  <th className="py-2 px-2 font-medium">DLS</th>
+                  <th className="py-2 px-1.5 w-8" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 font-mono tabular-nums">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
                 {model.survey.map((st, idx) => {
                   const comp = trajectory.stations.find((c) => c.id === st.id) ?? trajectory.stations[idx];
                   return (
-                    <tr key={st.id}>
-                      <td className="py-1 px-1.5 text-center text-[10px] text-slate-400">
+                    <tr
+                      key={st.id}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/35 transition-colors"
+                    >
+                      <td className="py-0.5 px-1.5 text-center text-[10px] text-slate-400 dark:text-slate-500">
                         {idx + 1}
                       </td>
-                      <td className="py-1 px-1.5 w-24">
+                      <td className="py-0.5 px-1 w-24">
                         <input
                           type="number"
                           value={st.mdFt}
                           onChange={(e) =>
                             updateStation(st.id, { mdFt: Math.max(0, Number(e.target.value) || 0) })
                           }
-                          className={`${inputBase} text-right`}
+                          className={cellInputBase}
                         />
                       </td>
-                      <td className="py-1 px-1.5 w-20">
+                      <td className="py-0.5 px-1 w-20">
                         <input
                           type="number"
                           step="0.1"
@@ -609,10 +629,10 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                               incDeg: Math.max(0, Math.min(180, Number(e.target.value) || 0)),
                             })
                           }
-                          className={`${inputBase} text-right`}
+                          className={cellInputBase}
                         />
                       </td>
-                      <td className="py-1 px-1.5 w-20">
+                      <td className="py-0.5 px-1 w-20">
                         <input
                           type="number"
                           step="0.5"
@@ -620,33 +640,33 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                           onChange={(e) =>
                             updateStation(st.id, { aziDeg: Number(e.target.value) || 0 })
                           }
-                          className={`${inputBase} text-right`}
+                          className={cellInputBase}
                         />
                       </td>
-                      <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                      <td className="py-1 px-2 text-slate-600 dark:text-slate-300">
                         {comp ? Math.round(comp.tvdFt).toLocaleString() : '—'}
                       </td>
-                      <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                      <td className="py-1 px-2 text-slate-600 dark:text-slate-300">
                         {comp ? Math.round(comp.vsFt).toLocaleString() : '—'}
                       </td>
                       <td
                         className={`py-1 px-2 font-semibold ${
                           comp && comp.dlsDegPer100Ft >= 5
-                            ? 'text-red-600 dark:text-red-400'
+                            ? 'text-rose-700 dark:text-rose-400'
                             : comp && comp.dlsDegPer100Ft >= 2.5
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-500'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
                         {comp ? comp.dlsDegPer100Ft.toFixed(2) : '—'}
                       </td>
-                      <td className="py-1 px-1.5 text-center">
+                      <td className="py-0.5 px-1.5 text-center">
                         {model.survey.length > 2 && (
                           <button
                             type="button"
                             onClick={() => removeStation(st.id)}
                             aria-label="Remove station"
-                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            className="p-0.5 text-slate-300 dark:text-slate-600 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -664,36 +684,39 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
       {/* ================================================================= */}
       {/* SIDETRACK / CASING EXIT (ST) CONFIGURATION                        */}
       {/* ================================================================= */}
-      <div className="border border-teal-200 dark:border-teal-900/70 rounded-lg overflow-hidden bg-white dark:bg-[#0f1623]">
-        <div className="px-4 py-3 bg-teal-50/70 dark:bg-teal-950/30 border-b border-teal-200/80 dark:border-teal-900/60 flex flex-wrap items-center justify-between gap-3">
+      <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-white dark:bg-[#111622]">
+        <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <GitBranch className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+            <GitBranch className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
             <div>
-              <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                Sidetrack / Re-Entry (ST) Window &amp; New Hole Section
-              </h4>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                Exit an existing parent well through a whipstock window, section mill, or open-hole sidetrack — auto-tied to parent coordinates and drawn directly on the wellbore sketch.
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Sidetrack / Casing Exit (ST) Window
+                </h4>
+                {sidetrack?.enabled && stProfile && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <span className="text-xs font-mono font-medium text-teal-700 dark:text-teal-400">
+                      {sidetrack.label || 'ST-1'}: {stProfile.typeLabel}
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Whipstock window, section mill, or open-hole sidetrack auto-tied to parent coordinates.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {sidetrack?.enabled && stProfile && (
-              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded bg-teal-700 text-white text-[11px] font-semibold">
-                {sidetrack.label || 'ST-1'}: {stProfile.typeLabel}
-              </span>
-            )}
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-900 text-xs font-semibold text-teal-900 dark:text-teal-200 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={Boolean(sidetrack?.enabled)}
-                onChange={toggleSidetrackEnabled}
-                className="accent-teal-700"
-              />
-              <span>Enable Sidetrack</span>
-            </label>
-          </div>
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer select-none transition-colors">
+            <input
+              type="checkbox"
+              checked={Boolean(sidetrack?.enabled)}
+              onChange={toggleSidetrackEnabled}
+              className="accent-teal-700 dark:accent-teal-500"
+            />
+            <span>Enable Sidetrack</span>
+          </label>
         </div>
 
         {sidetrack?.enabled && (
@@ -717,17 +740,20 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Sidetrack Method
                 </label>
-                <select
-                  value={sidetrack.method}
-                  onChange={(e) =>
-                    updateSidetrack({ method: e.target.value as SidetrackMethod })
-                  }
-                  className="w-full px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
-                >
-                  <option value="whipstock_window">Casing Exit / Whipstock Window</option>
-                  <option value="section_mill">Section Mill / Cement Plug</option>
-                  <option value="open_hole_sidetrack">Open-Hole Sidetrack</option>
-                </select>
+                <div className="relative">
+                  <select
+                    value={sidetrack.method}
+                    onChange={(e) =>
+                      updateSidetrack({ method: e.target.value as SidetrackMethod })
+                    }
+                    className={selectBase}
+                  >
+                    <option value="whipstock_window">Casing Exit / Whipstock Window</option>
+                    <option value="section_mill">Section Mill / Cement Plug</option>
+                    <option value="open_hole_sidetrack">Open-Hole Sidetrack</option>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                </div>
               </div>
 
               <div>
@@ -815,25 +841,25 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                     onChange={(e) =>
                       updateSidetrack({ abandonParentBelowWindow: e.target.checked })
                     }
-                    className="accent-amber-600"
+                    className="accent-teal-700 dark:accent-teal-500"
                   />
                   <span>Dim / Mark Parent Hole Abandoned Below Window</span>
                 </label>
 
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500">ST Open Hole Size:</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">ST Open Hole:</span>
                   <input
                     type="text"
                     value={sidetrack.openHoleSizeIn ?? ''}
                     onChange={(e) => updateSidetrack({ openHoleSizeIn: e.target.value })}
                     placeholder='6 1/8"'
-                    className="w-20 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                    className="w-20 px-2 py-1 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400"
                   />
                 </div>
               </div>
 
               {stTiePoint && (
-                <div className="text-[11px] font-mono text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 rounded border border-teal-200 dark:border-teal-800">
+                <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
                   Tie-In @ {Math.round(stTiePoint.mdFt).toLocaleString()}&apos; MD · TVD{' '}
                   {Math.round(stTiePoint.tvdFt).toLocaleString()}&apos; · INC{' '}
                   {stTiePoint.incDeg.toFixed(1)}° · AZI {stTiePoint.aziDeg.toFixed(1)}°
@@ -842,11 +868,11 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
             </div>
 
             {/* Sidetrack Deviation Survey Input */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-3 border-t border-slate-200 dark:border-slate-800">
               <div className="lg:col-span-5 flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    {sidetrack.label || 'ST-1'} Deviation Survey (from Window Top MD)
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {sidetrack.label || 'ST-1'} Survey (from Window Top MD)
                   </label>
                   <input
                     ref={stFileInputRef}
@@ -858,10 +884,10 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => stFileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <Upload className="w-3 h-3" />
-                    <span>Upload CSV/TXT</span>
+                    <span>Upload CSV / TXT</span>
                   </button>
                 </div>
                 <textarea
@@ -869,14 +895,14 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   value={stPasteText}
                   onChange={(e) => setStPasteText(e.target.value)}
                   placeholder={`Paste ${sidetrack.label || 'ST-1'} survey from Top of Window (${sidetrack.topOfWindowMdFt}' MD):\nMD(ft)   INC(deg)   AZI(deg)\n${sidetrack.topOfWindowMdFt}     ${stTiePoint ? stTiePoint.incDeg.toFixed(1) : '0.0'}        ${stTiePoint ? stTiePoint.aziDeg.toFixed(1) : '0.0'}\n${sidetrack.topOfWindowMdFt + 300}     18.0       115.0\n${sidetrack.topOfWindowMdFt + 900}     34.0       120.0`}
-                  className="w-full p-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/35"
+                  className="w-full p-2.5 text-xs font-mono bg-slate-50/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:border-teal-600 dark:focus:border-teal-400 focus:ring-2 focus:ring-teal-600/20"
                 />
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={!stPasteText.trim()}
                     onClick={() => applyStParsedText(stPasteText)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-50 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white disabled:opacity-45 transition-colors cursor-pointer"
                   >
                     <ClipboardPaste className="w-3.5 h-3.5" />
                     <span>Apply Survey</span>
@@ -884,7 +910,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={regenerateStBuildSurvey}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>Auto Build Curve</span>
@@ -892,19 +918,19 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => onSurveyApplied?.(Math.max(trajectory.maxIncDeg, stTrajectory?.maxIncDeg ?? 0))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <span>View ST on Sketch</span>
                   </button>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mr-1">
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
                     Quick Add:
                   </span>
                   <button
                     type="button"
                     onClick={addStPerforationQuick}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>ST Perf</span>
@@ -912,7 +938,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={addStBridgePlugQuick}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>ST Bridge Plug</span>
@@ -920,7 +946,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={addParentIsolationBpQuick}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Parent BP Below Window</span>
@@ -934,54 +960,62 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
               </div>
 
               <div className="lg:col-span-7 flex flex-col">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    {sidetrack.label || 'ST-1'} Stations ({sidetrack.survey.length} entered · auto-tied at{' '}
-                    {sidetrack.topOfWindowMdFt.toLocaleString()}&apos; MD)
-                  </span>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {sidetrack.label || 'ST-1'} Stations
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                      {sidetrack.survey.length} pts tied @ {sidetrack.topOfWindowMdFt.toLocaleString()}&apos; MD
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={addStStation}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40 rounded cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add ST Station</span>
                   </button>
                 </div>
 
-                <div className="overflow-auto max-h-[260px] border border-slate-200 dark:border-slate-800 rounded-md">
+                <div className="overflow-auto max-h-[260px] border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-[#111622]">
                   <table className="w-full text-right border-collapse text-xs">
-                    <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                       <tr>
-                        <th className="py-1.5 px-1.5 text-center w-9">#</th>
-                        <th className="py-1.5 px-2">MD (ft)</th>
-                        <th className="py-1.5 px-2">INC (°)</th>
-                        <th className="py-1.5 px-2">AZI (°)</th>
-                        <th className="py-1.5 px-2">TVD (ft)</th>
-                        <th className="py-1.5 px-2">VS (ft)</th>
-                        <th className="py-1.5 px-2">DLS</th>
+                        <th className="py-1.5 px-1.5 text-center w-9 font-medium">#</th>
+                        <th className="py-1.5 px-2 font-medium">MD (ft)</th>
+                        <th className="py-1.5 px-2 font-medium">INC (°)</th>
+                        <th className="py-1.5 px-2 font-medium">AZI (°)</th>
+                        <th className="py-1.5 px-2 font-medium">TVD (ft)</th>
+                        <th className="py-1.5 px-2 font-medium">VS (ft)</th>
+                        <th className="py-1.5 px-2 font-medium">DLS</th>
                         <th className="py-1.5 px-1.5 w-8" />
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 font-mono tabular-nums">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
                       {sidetrack.survey.length === 0 ? (
                         <tr>
                           <td
                             colSpan={8}
                             className="py-4 px-3 text-center font-sans text-[11px] text-slate-500 dark:text-slate-400"
                           >
-                            No sidetrack stations entered yet. Paste Excel/CSV rows or click &quot;Add ST Station&quot;. Until then, the branch projects straight from the Window Top tie-in angle.
+                            No sidetrack stations entered yet. Paste Excel/CSV rows or click &quot;Add ST Station&quot;.
                           </td>
                         </tr>
                       ) : (
                         sidetrack.survey.map((st, idx) => {
                           const comp = stTrajectory?.stations.find((c) => c.id === st.id);
                           return (
-                            <tr key={st.id}>
-                              <td className="py-1 px-1.5 text-center text-[10px] text-slate-400">
+                            <tr
+                              key={st.id}
+                              className="hover:bg-slate-50/80 dark:hover:bg-slate-800/35 transition-colors"
+                            >
+                              <td className="py-0.5 px-1.5 text-center text-[10px] text-slate-400 dark:text-slate-500">
                                 {idx + 1}
                               </td>
-                              <td className="py-1 px-1.5 w-24">
+                              <td className="py-0.5 px-1 w-24">
                                 <input
                                   type="number"
                                   value={st.mdFt}
@@ -993,10 +1027,10 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                                       ),
                                     })
                                   }
-                                  className={`${inputBase} text-right`}
+                                  className={cellInputBase}
                                 />
                               </td>
-                              <td className="py-1 px-1.5 w-20">
+                              <td className="py-0.5 px-1 w-20">
                                 <input
                                   type="number"
                                   step="0.1"
@@ -1006,10 +1040,10 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                                       incDeg: Math.max(0, Math.min(180, Number(e.target.value) || 0)),
                                     })
                                   }
-                                  className={`${inputBase} text-right`}
+                                  className={cellInputBase}
                                 />
                               </td>
-                              <td className="py-1 px-1.5 w-20">
+                              <td className="py-0.5 px-1 w-20">
                                 <input
                                   type="number"
                                   step="0.5"
@@ -1017,32 +1051,32 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                                   onChange={(e) =>
                                     updateStStation(st.id, { aziDeg: Number(e.target.value) || 0 })
                                   }
-                                  className={`${inputBase} text-right`}
+                                  className={cellInputBase}
                                 />
                               </td>
-                              <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                              <td className="py-1 px-2 text-slate-600 dark:text-slate-300">
                                 {comp ? Math.round(comp.tvdFt).toLocaleString() : '—'}
                               </td>
-                              <td className="py-1 px-2 text-slate-700 dark:text-slate-300">
+                              <td className="py-1 px-2 text-slate-600 dark:text-slate-300">
                                 {comp ? Math.round(comp.vsFt).toLocaleString() : '—'}
                               </td>
                               <td
                                 className={`py-1 px-2 font-semibold ${
                                   comp && comp.dlsDegPer100Ft >= 5
-                                    ? 'text-red-600 dark:text-red-400'
+                                    ? 'text-rose-700 dark:text-rose-400'
                                     : comp && comp.dlsDegPer100Ft >= 2.5
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-slate-500'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-slate-500 dark:text-slate-400'
                                 }`}
                               >
                                 {comp ? comp.dlsDegPer100Ft.toFixed(2) : '—'}
                               </td>
-                              <td className="py-1 px-1.5 text-center">
+                              <td className="py-0.5 px-1.5 text-center">
                                 <button
                                   type="button"
                                   onClick={() => removeStStation(st.id)}
                                   aria-label="Remove sidetrack station"
-                                  className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                  className="p-0.5 text-slate-300 dark:text-slate-600 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1062,17 +1096,17 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    {sidetrack.label || 'ST-1'} Casing &amp; Liner Strings (Added to Sketch &amp; Table 2)
+                    {sidetrack.label || 'ST-1'} Casing &amp; Liner Strings
                   </h5>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Enter the sidetrack liner or casing strings run out of the window. They will draw directly on the branched wellbore and appear in Table 2 tagged [{sidetrack.label || 'ST-1'}].
+                    Drawn on the branched wellbore and tagged [{sidetrack.label || 'ST-1'}] in Table 2.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => addStCasing(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add ST Liner</span>
@@ -1080,7 +1114,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => addStCasing(false)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add ST Casing</span>
@@ -1088,7 +1122,7 @@ export const DeviationSurveyEditor: React.FC<DeviationSurveyEditorProps> = ({
                 </div>
               </div>
 
-              <div className="overflow-auto border border-slate-200 dark:border-slate-800 rounded-md">
+              <div className="overflow-auto border border-slate-200 dark:border-slate-800 rounded-lg">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
                     <tr>
