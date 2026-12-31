@@ -13,6 +13,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -134,6 +135,47 @@ const BASE_SVG_H = 1560;
 const BASE_CX = 166;
 const TOP_Y = 294;
 const CUSTOM_LOGO_STORAGE_KEY = 'wellcraft_custom_company_logo';
+const MAX_DROPPED_FILE_BYTES = 20 * 1024 * 1024;
+
+interface WellCraftProjectEnvelope {
+  format: 'wellcraft-project';
+  schemaVersion: 1;
+  app: 'WellCraft';
+  savedAt: string;
+  wellName: string;
+  model: CompletionModel;
+}
+
+function serializeWellCraftProject(model: CompletionModel): string {
+  const envelope: WellCraftProjectEnvelope = {
+    format: 'wellcraft-project',
+    schemaVersion: 1,
+    app: 'WellCraft',
+    savedAt: new Date().toISOString(),
+    wellName: model.header.well?.trim() || 'Untitled',
+    model,
+  };
+  return JSON.stringify(envelope, null, 2);
+}
+
+function normalizeLoadedModel(raw: unknown): CompletionModel | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  if (
+    record.format === 'wellcraft-project' &&
+    record.model &&
+    typeof record.model === 'object'
+  ) {
+    return sanitizeCompletionModel(record.model);
+  }
+  return sanitizeCompletionModel(raw);
+}
+
+function buildDefaultProjectFileName(model: CompletionModel): string {
+  const rawName = (model.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_');
+  const safeName = rawName.replace(/^_+|_+$/g, '') || 'Untitled';
+  return `${safeName}.wellcraft`;
+}
 
 async function rasterizeUploadedLogoToPng(file: File, maxSize = 512): Promise<string> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -316,8 +358,254 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     showToast('Redid change', 1500);
   }, [syncHistoryMeta, showToast]);
 
+  const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
+  const [currentFileName, setCurrentFileName] = useState<string | null>(null);
+  const currentFilePathRef = useRef<string | null>(null);
+  currentFilePathRef.current = currentFilePath;
+  const [isDraggingProjectFile, setIsDraggingProjectFile] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  const loadProjectFileContent = useCallback(
+    (content: string, source: { filePath?: string | null; fileName: string }) => {
+      try {
+        const parsed = JSON.parse(content);
+        const loadedModel = normalizeLoadedModel(parsed);
+        if (!loadedModel) {
+          showToast(`"${source.fileName}" is not a valid WellCraft project file`, 3200);
+          return false;
+        }
+        setModel(loadedModel);
+        setLastExport(null);
+        setCurrentFilePath(source.filePath ?? null);
+        setCurrentFileName(source.fileName);
+        if (loadedModel.survey.length < 2) {
+          setSketchMode('vertical');
+        }
+        window.wellcraftDesktop?.setWindowTitle(`WellCraft — ${source.fileName}`);
+        const wellLabel = loadedModel.header.well?.trim();
+        showToast(
+          wellLabel ? `Opened ${source.fileName} (${wellLabel})` : `Opened ${source.fileName}`,
+          2800
+        );
+        return true;
+      } catch {
+        showToast(`Could not parse "${source.fileName}" — invalid project file`, 3200);
+        return false;
+      }
+    },
+    [setModel, showToast]
+  );
+
+  const handleSaveProjectFile = useCallback(
+    async (forceSaveAs = false) => {
+      const activeModel = modelRef.current;
+      const defaultFileName = buildDefaultProjectFileName(activeModel);
+      const content = serializeWellCraftProject(activeModel);
+      const desktop = window.wellcraftDesktop;
+
+      if (desktop) {
+        try {
+          const result = await desktop.saveProjectFile({
+            defaultFileName,
+            content,
+            currentFilePath: currentFilePathRef.current,
+            forceSaveAs,
+          });
+          if (result.canceled) {
+            if (result.error) {
+              showToast(result.error, 3200);
+            }
+            return;
+          }
+          const savedName = result.fileName || defaultFileName;
+          setCurrentFilePath(result.filePath ?? null);
+          setCurrentFileName(savedName);
+          desktop.setWindowTitle(`WellCraft — ${savedName}`);
+          setSavedWells(saveWellToStorage(activeModel));
+          showToast(`Saved ${savedName}`, 2600);
+        } catch (err) {
+          console.error('Desktop save failed:', err);
+          showToast('Unable to save .wellcraft project file', 3000);
+        }
+        return;
+      }
+
+      // Browser fallback: download .wellcraft file directly
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = defaultFileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      setCurrentFileName(defaultFileName);
+      setSavedWells(saveWellToStorage(activeModel));
+      showToast(`Saved ${defaultFileName}`, 2600);
+    },
+    [showToast]
+  );
+
+  const handleOpenProjectFile = useCallback(async () => {
+    const desktop = window.wellcraftDesktop;
+    if (desktop) {
+      try {
+        const result = await desktop.openProjectFileDialog();
+        if (result.canceled) {
+          if (result.error) {
+            showToast(result.error, 3200);
+          }
+          return;
+        }
+        if (typeof result.content === 'string') {
+          loadProjectFileContent(result.content, {
+            filePath: result.filePath ?? null,
+            fileName: result.fileName || 'Project.wellcraft',
+          });
+        }
+      } catch (err) {
+        console.error('Desktop open failed:', err);
+        showToast('Unable to open project file', 3000);
+      }
+      return;
+    }
+    jsonInputRef.current?.click();
+  }, [loadProjectFileContent, showToast]);
+
+  // Sync Electron desktop / browser title with currently open .wellcraft file
+  useEffect(() => {
+    const wellLabel = model.header.well?.trim();
+    const nextTitle = currentFileName
+      ? `WellCraft — ${currentFileName}`
+      : wellLabel
+      ? `WellCraft — ${wellLabel}`
+      : 'WellCraft — Wellbore & Completion Engineering Suite';
+    document.title = nextTitle;
+    window.wellcraftDesktop?.setWindowTitle(nextTitle);
+  }, [currentFileName, model.header.well]);
+
+  // Consume any double-clicked .wellcraft file on cold start or second-instance launch
+  useEffect(() => {
+    const desktop = window.wellcraftDesktop;
+    if (!desktop) return;
+    let active = true;
+
+    desktop
+      .consumePendingProjectFile()
+      .then((payload) => {
+        if (active && payload && typeof payload.content === 'string') {
+          loadProjectFileContent(payload.content, {
+            filePath: payload.filePath,
+            fileName: payload.fileName,
+          });
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load pending .wellcraft file:', err);
+      });
+
+    const unsubscribe = desktop.onOpenProjectFile((payload) => {
+      if (payload && typeof payload.content === 'string') {
+        loadProjectFileContent(payload.content, {
+          filePath: payload.filePath,
+          fileName: payload.fileName,
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [loadProjectFileContent]);
+
+  // Global drag-and-drop support for .wellcraft and .json project files
+  useEffect(() => {
+    const hasFiles = (dt: DataTransfer | null) =>
+      Boolean(dt && Array.from(dt.types || []).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingProjectFile(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingProjectFile(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingProjectFile(false);
+
+      const files = Array.from(e.dataTransfer?.files || []);
+      const projectFile = files.find((f) => /\.(wellcraft|json)$/i.test(f.name));
+      if (!projectFile) {
+        showToast('Drop a .wellcraft or .json project file to open', 2800);
+        return;
+      }
+      if (projectFile.size > MAX_DROPPED_FILE_BYTES) {
+        showToast('File exceeds the 20 MB limit', 3000);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        loadProjectFileContent(String(reader.result ?? ''), {
+          filePath: null,
+          fileName: projectFile.name,
+        });
+      };
+      reader.onerror = () => {
+        showToast(`Failed to read "${projectFile.name}"`, 3000);
+      };
+      reader.readAsText(projectFile);
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [loadProjectFileContent, showToast]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 's') {
+          e.preventDefault();
+          void handleSaveProjectFile(e.shiftKey);
+          return;
+        }
+        if (key === 'o' && !e.shiftKey) {
+          e.preventDefault();
+          void handleOpenProjectFile();
+          return;
+        }
+      }
+
       const target = e.target as HTMLElement | null;
       const isTextField =
         target &&
@@ -342,7 +630,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo]);
+  }, [handleUndo, handleRedo, handleSaveProjectFile, handleOpenProjectFile]);
 
   const [savedWells, setSavedWells] = useState<SavedWellRecord[]>(() => loadSavedWells());
   const [sketchMode, setSketchMode] = useState<'vertical' | 'deviated_a4' | 'deviated'>('vertical');
@@ -2038,6 +2326,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
   const handleStartNewWell = () => {
     setModel(createBlankCompletionModel());
+    setCurrentFilePath(null);
+    setCurrentFileName(null);
     setLastExport(null);
     setSketchMode('vertical');
     setShowEditor(true);
@@ -2379,20 +2669,17 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_DROPPED_FILE_BYTES) {
+      showToast('File exceeds the 20 MB limit', 3000);
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result));
-        const sanitizedModel = sanitizeCompletionModel(parsed);
-        if (sanitizedModel) {
-          setModel(sanitizedModel);
-          showToast(`Loaded ${sanitizedModel.header.well || file.name}`, 2600);
-        } else {
-          showToast('File is not a valid WBS well JSON', 2800);
-        }
-      } catch {
-        showToast('Invalid JSON file', 2500);
-      }
+      loadProjectFileContent(String(reader.result ?? ''), {
+        filePath: null,
+        fileName: file.name,
+      });
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -2580,7 +2867,22 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   const sssvRow = computed.tubing.find((t) => t.kind === 'sssv') ?? null;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 relative">
+      {/* Subtle Drag-and-Drop Overlay for .wellcraft / .json Project Files */}
+      {isDraggingProjectFile && (
+        <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
+          <div className="bg-white dark:bg-[#111622] border-2 border-dashed border-teal-500 rounded-xl shadow-2xl px-8 py-6 text-center max-w-sm">
+            <FolderOpen className="w-9 h-9 text-teal-600 dark:text-teal-400 mx-auto mb-2.5" />
+            <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Drop WellCraft Project to Open
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Supports <span className="font-mono font-semibold text-teal-700 dark:text-teal-300">.wellcraft</span> and legacy <span className="font-mono">.json</span> files
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Offscreen crisp official El Hamra Oil crest for default PNG/Excel/PDF/Word embedding */}
       <div className="sr-only" aria-hidden="true">
         <ElHamraLogoSvg
@@ -2596,7 +2898,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
         <input
           ref={jsonInputRef}
           type="file"
-          accept=".json,.wbs.json"
+          accept=".wellcraft,.json,.wbs.json"
           onChange={handleImportJson}
           className="hidden"
         />
@@ -2633,38 +2935,76 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             {showSavedMenu && (
               <div className="absolute left-0 top-10 z-40 w-80 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-700 rounded-lg shadow-xl p-2 space-y-2 max-h-[26rem] overflow-y-auto">
                 {/* Quick Well File Actions */}
-                <div className="grid grid-cols-3 gap-1 pb-2 border-b border-slate-200 dark:border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleStartNewWell();
-                      setShowSavedMenu(false);
-                    }}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>New Well</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveCurrentWell()}
-                    disabled={syncBusy}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap disabled:opacity-60"
-                  >
-                    <Save className="w-3 h-3" />
-                    <span>{syncBusy ? 'Saving...' : 'Save'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSavedMenu(false);
-                      jsonInputRef.current?.click();
-                    }}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>Import</span>
-                  </button>
+                <div className="space-y-1.5 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleStartNewWell();
+                        setShowSavedMenu(false);
+                      }}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>New Well</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSavedMenu(false);
+                        void handleOpenProjectFile();
+                      }}
+                      title="Open .wellcraft or .json file (Ctrl+O)"
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <FolderOpen className="w-3 h-3 text-teal-700 dark:text-teal-400" />
+                      <span>Open File</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSavedMenu(false);
+                        void handleSaveProjectFile(false);
+                      }}
+                      title="Save .wellcraft project file (Ctrl+S)"
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                    >
+                      <Save className="w-3 h-3 text-teal-700 dark:text-teal-400" />
+                      <span>Save File</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveCurrentWell()}
+                      disabled={syncBusy}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[10.5px] font-medium rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <Save className="w-3 h-3" />
+                      <span>{syncBusy ? 'Saving...' : 'Quick Save to Library'}</span>
+                    </button>
+                    {currentFileName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSavedMenu(false);
+                          void handleSaveProjectFile(true);
+                        }}
+                        title="Save a copy to a new .wellcraft file (Ctrl+Shift+S)"
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[10.5px] font-medium rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      >
+                        <span>Save As...</span>
+                      </button>
+                    )}
+                  </div>
+                  {currentFileName && (
+                    <div
+                      title={currentFilePath || currentFileName}
+                      className="px-2 py-1 rounded bg-teal-50/70 dark:bg-teal-950/40 text-[10.5px] font-mono text-teal-800 dark:text-teal-300 truncate"
+                    >
+                      File: {currentFileName}
+                    </div>
+                  )}
                 </div>
 
                 {/* Cloud Sync Status & Cloud Wells (Hidden in Electron Desktop / Offline Standalone Mode) */}
@@ -2724,6 +3064,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                                   ...createBlankCompletionModel(),
                                   ...rec.model,
                                 });
+                                setCurrentFilePath(null);
+                                setCurrentFileName(null);
                                 setShowSavedMenu(false);
                               }}
                               className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
@@ -2765,6 +3107,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                             type="button"
                             onClick={() => {
                               setModel(sanitizeCompletionModel(rec.model) ?? rec.model);
+                              setCurrentFilePath(null);
+                              setCurrentFileName(null);
                               setShowSavedMenu(false);
                             }}
                             className="text-left text-xs font-medium text-slate-800 dark:text-slate-200 truncate cursor-pointer flex-1"
@@ -2814,21 +3158,41 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
             </button>
           </div>
 
-          {/* Quick Save */}
+          {/* Native .wellcraft Project File Open & Save Controls */}
           <button
             type="button"
-            onClick={() => void handleSaveCurrentWell()}
-            disabled={syncBusy}
-            title={
-              !isLocalOnlyMode && cloudUser
-                ? 'Save well to Cloud & Local cache'
-                : 'Save well locally'
-            }
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            onClick={() => void handleOpenProjectFile()}
+            title="Open .wellcraft project file (Ctrl+O)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Save className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span className="hidden sm:inline">{syncBusy ? 'Syncing...' : 'Save'}</span>
+            <FolderOpen className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            <span className="hidden sm:inline">Open</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => void handleSaveProjectFile(false)}
+            title={
+              currentFileName
+                ? `Save ${currentFileName} (Ctrl+S)`
+                : 'Save .wellcraft project file (Ctrl+S)'
+            }
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+            <span className="hidden sm:inline">Save File</span>
+          </button>
+
+          {currentFileName && (
+            <button
+              type="button"
+              onClick={() => void handleSaveProjectFile(true)}
+              title="Save As a new .wellcraft file (Ctrl+Shift+S)"
+              className="hidden lg:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Save As...</span>
+            </button>
+          )}
 
           {/* Subtle Utility Panel Toggles */}
           <button
@@ -3042,17 +3406,64 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-                {/* Group 4: Share Well Data */}
+                {/* Group 4: Project Files & Share */}
+                <div className="px-2.5 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  WellCraft Project File
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    void handleSaveProjectFile(false);
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Save className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <span>Save File (.wellcraft)</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">Ctrl+S</span>
+                </button>
+                {currentFileName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      void handleSaveProjectFile(true);
+                    }}
+                    className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Save className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <span>Save As (.wellcraft)...</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">Ctrl+⇧+S</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    void handleOpenProjectFile();
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <FolderOpen className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <span>Open (.wellcraft)</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">Ctrl+O</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setShowExportMenu(false);
                     handleExportJson();
                   }}
-                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+                  className="w-full text-left flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
                 >
-                  <Share2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                  <span>Share Well File (.json)</span>
+                  <Share2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Export Legacy JSON (.json)</span>
                 </button>
               </div>
             )}

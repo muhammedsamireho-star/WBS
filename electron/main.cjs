@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -24,8 +24,160 @@ const MIME_TYPES = {
 
 let server = null;
 let mainWindow = null;
+let pendingProjectFile = null;
 
 const PREFERRED_PORT = 48273;
+const MAX_PROJECT_FILE_BYTES = 20 * 1024 * 1024;
+const PROJECT_EXTENSIONS = new Set(['.wellcraft', '.json']);
+
+function extractProjectFileFromArgv(argv) {
+  if (!Array.isArray(argv)) return null;
+  const startIdx = process.defaultApp ? 2 : 1;
+  for (let i = startIdx; i < argv.length; i += 1) {
+    const rawArg = argv[i];
+    if (typeof rawArg !== 'string') continue;
+    const trimmed = rawArg.trim();
+    if (!trimmed || trimmed.startsWith('-')) continue;
+    const ext = path.extname(trimmed).toLowerCase();
+    if (!PROJECT_EXTENSIONS.has(ext)) continue;
+    try {
+      const resolved = path.resolve(trimmed);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        return resolved;
+      }
+    } catch {
+      // Ignore invalid paths in argv
+    }
+  }
+  return null;
+}
+
+function readProjectFilePayload(filePath) {
+  try {
+    const resolved = path.resolve(filePath);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    if (stat.size > MAX_PROJECT_FILE_BYTES) {
+      console.warn(`Project file exceeds 20 MB guard: ${resolved}`);
+      return null;
+    }
+    const content = fs.readFileSync(resolved, 'utf8');
+    return {
+      filePath: resolved,
+      fileName: path.basename(resolved),
+      content,
+    };
+  } catch (err) {
+    console.warn('Failed to read project file:', err);
+    return null;
+  }
+}
+
+function registerProjectIpcHandlers() {
+  ipcMain.handle('wellcraft:get-pending-file', () => {
+    const payload = pendingProjectFile;
+    pendingProjectFile = null;
+    return payload;
+  });
+
+  ipcMain.handle('wellcraft:save-file', async (_event, opts) => {
+    const {
+      defaultFileName = 'Untitled.wellcraft',
+      content = '',
+      currentFilePath = null,
+      forceSaveAs = false,
+    } = opts || {};
+
+    if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_PROJECT_FILE_BYTES) {
+      return { canceled: true, error: 'Invalid or oversized project content.' };
+    }
+
+    try {
+      if (currentFilePath && typeof currentFilePath === 'string' && !forceSaveAs) {
+        fs.writeFileSync(currentFilePath, content, 'utf8');
+        return {
+          canceled: false,
+          filePath: currentFilePath,
+          fileName: path.basename(currentFilePath),
+        };
+      }
+
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const result = await dialog.showSaveDialog(targetWin, {
+        title: 'Save WellCraft Project',
+        defaultPath: defaultFileName,
+        filters: [
+          { name: 'WellCraft Project', extensions: ['wellcraft'] },
+          { name: 'JSON File', extensions: ['json'] },
+        ],
+      });
+
+      if (result.canceled || !result.filePath) {
+        return { canceled: true };
+      }
+
+      let targetPath = result.filePath;
+      if (!path.extname(targetPath)) {
+        targetPath = `${targetPath}.wellcraft`;
+      }
+
+      fs.writeFileSync(targetPath, content, 'utf8');
+      return {
+        canceled: false,
+        filePath: targetPath,
+        fileName: path.basename(targetPath),
+      };
+    } catch (err) {
+      console.error('Failed to save project file:', err);
+      return {
+        canceled: true,
+        error: err && err.message ? err.message : 'Unable to save project file.',
+      };
+    }
+  });
+
+  ipcMain.handle('wellcraft:open-file', async () => {
+    try {
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const result = await dialog.showOpenDialog(targetWin, {
+        title: 'Open WellCraft Project',
+        properties: ['openFile'],
+        filters: [{ name: 'WellCraft Project', extensions: ['wellcraft', 'json'] }],
+      });
+
+      if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+        return { canceled: true };
+      }
+
+      const payload = readProjectFilePayload(result.filePaths[0]);
+      if (!payload) {
+        return {
+          canceled: true,
+          error: 'Could not read the selected file (must be a readable file under 20 MB).',
+        };
+      }
+
+      return {
+        canceled: false,
+        filePath: payload.filePath,
+        fileName: payload.fileName,
+        content: payload.content,
+      };
+    } catch (err) {
+      console.error('Failed to open project file:', err);
+      return {
+        canceled: true,
+        error: err && err.message ? err.message : 'Unable to open project file.',
+      };
+    }
+  });
+
+  ipcMain.on('wellcraft:set-title', (_event, title) => {
+    if (mainWindow && !mainWindow.isDestroyed() && typeof title === 'string' && title.trim()) {
+      mainWindow.setTitle(title.trim().slice(0, 180));
+    }
+  });
+}
 
 function startStaticServer(distDir) {
   const rootDir = path.resolve(distDir);
@@ -115,6 +267,7 @@ async function createWindow() {
     autoHideMenuBar: true,
     backgroundColor: '#F8FAFC',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -187,21 +340,51 @@ function showStartupErrorAndQuit(err) {
   app.quit();
 }
 
+const initialProjectPath = extractProjectFileFromArgv(process.argv);
+if (initialProjectPath) {
+  pendingProjectFile = readProjectFilePayload(initialProjectPath);
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
+  app.on('second-instance', (_event, commandLine) => {
+    const incomingPath = extractProjectFileFromArgv(commandLine);
+    const payload = incomingPath ? readProjectFilePayload(incomingPath) : null;
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) {
         mainWindow.restore();
       }
       mainWindow.focus();
+
+      if (payload) {
+        if (mainWindow.webContents.isLoadingMainFrame()) {
+          pendingProjectFile = payload;
+        } else {
+          mainWindow.webContents.send('wellcraft:open-project-file', payload);
+        }
+      }
+    } else if (payload) {
+      pendingProjectFile = payload;
+    }
+  });
+
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    const payload = readProjectFilePayload(filePath);
+    if (!payload) return;
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoadingMainFrame()) {
+      mainWindow.webContents.send('wellcraft:open-project-file', payload);
+    } else {
+      pendingProjectFile = payload;
     }
   });
 
   app.whenReady().then(() => {
+    registerProjectIpcHandlers();
     createWindow().catch(showStartupErrorAndQuit);
 
     app.on('activate', () => {

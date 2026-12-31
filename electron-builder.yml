@@ -6,6 +6,12 @@ directories:
 files:
   - dist/**/*
   - electron/main.cjs
+  - electron/preload.cjs
+fileAssociations:
+  - ext: wellcraft
+    name: WellCraft Project
+    description: WellCraft Wellbore Schematic & Completion Project File
+    role: Editor
 extraMetadata:
   main: electron/main.cjs
 win:
