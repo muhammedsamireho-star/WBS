@@ -24,6 +24,7 @@ import {
   Printer,
   Redo2,
   RotateCcw,
+  Ruler,
   Save,
   Share2,
   Trash2,
@@ -112,6 +113,7 @@ import {
 } from './ElHamraLogoSvg';
 import { CompletionLiveEditor, EditorTab, SelectedSketchElement } from './CompletionLiveEditor';
 import { CompletionManualCatalog } from './CompletionManualCatalog';
+import { DeviatedA4LeftPanel } from './DeviatedA4LeftPanel';
 import { DeviatedWellboreCanvas } from './DeviatedWellboreCanvas';
 import { ApiStandardsBrowser } from './ApiStandardsBrowser';
 import { EngineeringIntegrityPanel } from './EngineeringIntegrityPanel';
@@ -343,7 +345,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
   }, [handleUndo, handleRedo]);
 
   const [savedWells, setSavedWells] = useState<SavedWellRecord[]>(() => loadSavedWells());
-  const [sketchMode, setSketchMode] = useState<'vertical' | 'deviated'>('vertical');
+  const [sketchMode, setSketchMode] = useState<'vertical' | 'deviated_a4' | 'deviated'>('vertical');
 
   const computed = useMemo(() => computeCompletionModel(model), [model]);
   const trajectory = useMemo(
@@ -356,6 +358,13 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
       ),
     [model.survey, model.vsAzimuthMode, model.vsAzimuthDeg, model.header.tdMdFt]
   );
+
+  const canShowDeviatedA4 = trajectory.maxIncDeg >= 0.5;
+  useEffect(() => {
+    if (sketchMode === 'deviated_a4' && !canShowDeviatedA4) {
+      setSketchMode('vertical');
+    }
+  }, [sketchMode, canShowDeviatedA4]);
 
   const sidetrackTrajectory = useMemo(() => {
     if (!model.sidetrack?.enabled) return null;
@@ -2541,7 +2550,12 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
     setShowExportMenu(false);
     setBusyExport('image');
     try {
-      const viewLabel = sketchMode === 'deviated' ? 'Deviated_Trajectory' : 'Vertical_Sketch';
+      const viewLabel =
+        sketchMode === 'deviated'
+          ? 'Deviated_Full_Profile'
+          : sketchMode === 'deviated_a4'
+          ? 'Deviated_A4_1to1'
+          : 'Vertical_Sketch';
       const safeWell =
         (computed.header.well?.trim() || 'Untitled').replace(/[^A-Za-z0-9_-]+/g, '_') || 'Well';
       const url = await exportWellboreImage(svg, safeWell, viewLabel, format);
@@ -3091,9 +3105,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           onSurveyApplied={(maxIncDeg) => {
             setShowSketch(true);
             if (maxIncDeg >= 1) {
-              setSketchMode('deviated');
-              setSaveToast(`Deviation survey applied (${maxIncDeg.toFixed(1)}°) — Switched to Deviated Trajectory view`);
+              setSketchMode('deviated_a4');
+              setSaveToast(`Deviation survey applied (${maxIncDeg.toFixed(1)}°) — Switched to Deviated A4 (1:1) view`);
             } else {
+              setSketchMode('vertical');
               setSaveToast('Vertical survey applied & redrawn');
             }
             window.setTimeout(() => setSaveToast(null), 3400);
@@ -3111,10 +3126,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
 
       {/* UNIFIED SKETCH CANVAS HEADER + ACTIVE VIEW */}
       <div ref={sketchStageRef} className="scroll-mt-4 max-w-[1260px] mx-auto space-y-2">
-        {/* Unified Sketch Canvas Header Bar (Vertical/Deviated Toggle + Zoom + Show/Hide Sketch) */}
+        {/* Unified Sketch Canvas Header Bar (Vertical A4 / Deviated A4 1:1 / Full Profile + Zoom + Show/Hide Sketch) */}
         <div className="print:hidden flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-white dark:bg-[#111622] border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Segmented View Toggle: Vertical A4 vs Deviated Trajectory */}
+            {/* 3-Way Segmented View Toggle: Vertical A4 · Deviated A4 (1:1) · Full Profile */}
             <div
               className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700"
               role="tablist"
@@ -3140,6 +3155,32 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               <button
                 type="button"
                 role="tab"
+                disabled={!canShowDeviatedA4}
+                aria-selected={sketchMode === 'deviated_a4'}
+                title={
+                  canShowDeviatedA4
+                    ? 'Official A4 corporate sheet with 1:1 true-aspect deviated wellbore'
+                    : 'Enter a deviation survey (Max Inc ≥ 0.5°) to enable Deviated A4 (1:1)'
+                }
+                onClick={() => {
+                  if (!canShowDeviatedA4) return;
+                  setSketchMode('deviated_a4');
+                  setShowSketch(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  !canShowDeviatedA4
+                    ? 'text-slate-400 dark:text-slate-600 cursor-not-allowed opacity-60'
+                    : sketchMode === 'deviated_a4'
+                    ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-xs cursor-pointer'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer'
+                }`}
+              >
+                <Ruler className="w-3.5 h-3.5" />
+                <span>Deviated A4 (1:1)</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={sketchMode === 'deviated'}
                 onClick={() => {
                   setSketchMode('deviated');
@@ -3152,11 +3193,11 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 }`}
               >
                 <Compass className="w-3.5 h-3.5" />
-                <span>Deviated View ({trajectory.maxIncDeg.toFixed(1)}°)</span>
+                <span>Full Profile{canShowDeviatedA4 ? ` (${trajectory.maxIncDeg.toFixed(1)}°)` : ''}</span>
               </button>
             </div>
 
-            {showSketch && sketchMode === 'vertical' && (
+            {showSketch && sketchMode !== 'deviated' && (
               <div className="hidden md:flex items-center gap-2 text-slate-500 dark:text-slate-400">
                 <span>Click labels to edit · Click symbols to jump to row</span>
                 <span
@@ -3177,7 +3218,7 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {showSketch && sketchMode === 'vertical' && (
+            {showSketch && sketchMode !== 'deviated' && (
               <div className="flex items-center gap-1 mr-1">
                 <button
                   type="button"
@@ -3383,6 +3424,10 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 role="img"
                 aria-label={`True-scale Proposed Wellbore Sketch for Well ${computed.header.well}`}
                 onMouseMove={(e) => {
+                  if (sketchMode === 'deviated_a4') {
+                    setCursorProbeMd(null);
+                    return;
+                  }
                   const svg = svgRef.current;
                   if (!svg) return;
                   const rect = svg.getBoundingClientRect();
@@ -3582,6 +3627,24 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
               {computed.labels.leftPanelTitle}
             </text>
 
+            {sketchMode === 'deviated_a4' ? (
+              <DeviatedA4LeftPanel
+                computed={computed}
+                trajectory={trajectory}
+                sidetrackTrajectory={sidetrackTrajectory}
+                calloutOverrides={model.calloutOverrides}
+                topY={TOP_Y}
+                bottomY={bottomY}
+                footerLineY={footerLineY}
+                maxDepthFt={maxDepthFt}
+                hoveredId={hoveredId}
+                editingCalloutId={editingCallout?.id ?? null}
+                onHoverChange={setHoveredId}
+                onSelectElement={handleSelectSketchElement}
+                onEditCallout={(payload) => setEditingCallout(payload)}
+              />
+            ) : (
+            <>
             {/* Vertical MD Ruler */}
             <line x1="82" y1={TOP_Y} x2="82" y2={bottomY} stroke="#475569" strokeWidth="1.4" />
             <text x="78" y={TOP_Y - 12} textAnchor="end" className="font-mono" fontSize="10.5" fontWeight="800" fill="#0F172A">
@@ -6980,6 +7043,8 @@ export const ProposedWellboreSketch: React.FC<ProposedWellboreSketchProps> = ({
                 </g>
               );
             })}
+            </>
+            )}
 
             {/* RIGHT PANEL: DATUM KPI CARDS */}
             <g>

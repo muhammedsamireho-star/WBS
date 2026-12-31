@@ -127,10 +127,10 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
 
   // Vertical Section SVG geometry
   const W = 860;
-  const H = 760;
+  const H = 788;
   const PAD_L = 78;
   const PAD_R = 232;
-  const PAD_T = 68;
+  const PAD_T = 96;
   const PAD_B = 56;
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
@@ -1048,7 +1048,7 @@ export const DeviatedWellboreCanvas: React.FC<DeviatedWellboreCanvasProps> = Rea
                   <stop offset="100%" stopColor="#1E293B" />
                 </linearGradient>
                 <clipPath id="dev-plot-clip">
-                  <rect x={PAD_L - 10} y={PAD_T - 48} width={plotW + 24} height={plotH + 62} />
+                  <rect x={PAD_L - 10} y={PAD_T - 52} width={plotW + 24} height={plotH + 66} />
                 </clipPath>
               </defs>
 

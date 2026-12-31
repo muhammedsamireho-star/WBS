@@ -256,7 +256,7 @@ export function buildWellborePdfDocument(
   trajectory: ComputedTrajectory,
   sketchImage: RasterizedImage | null,
   logoDataUrl: string | null,
-  viewMode: 'vertical' | 'deviated'
+  viewMode: 'vertical' | 'deviated_a4' | 'deviated'
 ): jsPDF {
   const pdf = new jsPDF({
     orientation: 'portrait',
@@ -270,7 +270,7 @@ export function buildWellborePdfDocument(
 
   // ---- PAGE 1: High-Resolution Wellbore Sketch Plate ----
   if (sketchImage) {
-    if (viewMode === 'vertical') {
+    if (viewMode === 'vertical' || viewMode === 'deviated_a4') {
       // A4 plate fits full page with crisp 6mm margin
       const margin = 6;
       const availW = pageW - margin * 2;
@@ -778,7 +778,7 @@ export async function exportWellborePdf(
   trajectory: ComputedTrajectory,
   svg: SVGSVGElement | null,
   logoDataUrl: string | null,
-  viewMode: 'vertical' | 'deviated'
+  viewMode: 'vertical' | 'deviated_a4' | 'deviated'
 ): Promise<string> {
   const sketchImg = svg ? await renderSvgElementToImage(svg, 2.5, 'image/png') : null;
   const pdf = buildWellborePdfDocument(model, trajectory, sketchImg, logoDataUrl, viewMode);
@@ -889,7 +889,7 @@ export function buildWellboreWordDocument(
   trajectory: ComputedTrajectory,
   sketchImage: RasterizedImage | null,
   logoBytes: Uint8Array | null,
-  viewMode: 'vertical' | 'deviated'
+  viewMode: 'vertical' | 'deviated_a4' | 'deviated'
 ): Document {
   const children: (Paragraph | Table)[] = [];
 
@@ -996,6 +996,8 @@ export function buildWellboreWordDocument(
             text:
               viewMode === 'vertical'
                 ? `Figure 1 — Well ${model.header.well} 1:1 Scaled Vertical Completion Schematic (TD ${model.header.tdMdFt.toLocaleString()}' MD / ${model.header.tdTvdFt.toLocaleString()}' TVD)`
+                : viewMode === 'deviated_a4'
+                ? `Figure 1 — Well ${model.header.well} 1:1 True-Aspect Deviated A4 Completion Schematic (Max Inc ${trajectory.maxIncDeg.toFixed(1)}° · TD ${model.header.tdMdFt.toLocaleString()}' MD / ${model.header.tdTvdFt.toLocaleString()}' TVD)`
                 : `Figure 1 — Well ${model.header.well} Minimum Curvature Deviated Wellbore Trajectory (Max Inc ${trajectory.maxIncDeg.toFixed(1)}°)`,
             italics: true,
             color: '475569',
@@ -1558,7 +1560,7 @@ export async function exportWellboreWordDocx(
   trajectory: ComputedTrajectory,
   svg: SVGSVGElement | null,
   logoDataUrl: string | null,
-  viewMode: 'vertical' | 'deviated'
+  viewMode: 'vertical' | 'deviated_a4' | 'deviated'
 ): Promise<string> {
   const sketchImg = svg ? await renderSvgElementToImage(svg, 2.5, 'image/png') : null;
   const logoBytes = logoDataUrl ? dataUrlToBytes(logoDataUrl) : null;
