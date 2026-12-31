@@ -1640,154 +1640,6 @@ export async function buildWellboreWorkbookBuffer(
     cursorRow = pkCursor;
   }
 
-  // Compact Halliburton 1029.4 Wellbore Capacity & Volumes Summary (Surface -> PBTD)
-  const volSummary = computeWellboreVolumes(model, 'pbtd');
-  if (volSummary.bottomMdFt > 0) {
-    cursorRow += 1;
-    ws.getRow(cursorRow).height = 8;
-
-    cursorRow += 1;
-    const volTitleRow = cursorRow;
-    ws.getRow(volTitleRow).height = 22;
-    ws.mergeCells(volTitleRow, 6, volTitleRow, 12);
-    const volTitleCell = ws.getCell(volTitleRow, 6);
-    volTitleCell.value = `WELLBORE CAPACITY & VOLUMES (0' → ${volSummary.bottomLabel} ${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD · HALLIBURTON 1029.4)`;
-    volTitleCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
-    volTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
-    volTitleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1, shrinkToFit: true };
-    for (let c = 6; c <= 12; c++) {
-      ws.getCell(volTitleRow, c).border = thinBorder;
-    }
-
-    cursorRow += 1;
-    const volHdrRow = cursorRow;
-    ws.getRow(volHdrRow).height = 19;
-    ws.mergeCells(volHdrRow, 6, volHdrRow, 8);
-    const volHeaders: [number, number, string, ExcelJS.Alignment['horizontal']][] = [
-      [6, 8, 'Fluid Region / Basis', 'left'],
-      [9, 9, 'bbl', 'right'],
-      [10, 10, 'm³', 'right'],
-      [11, 11, 'gal', 'right'],
-      [12, 12, 'Depth / Reference', 'left'],
-    ];
-    volHeaders.forEach(([c1, c2, lbl, align]) => {
-      const cell = ws.getCell(volHdrRow, c1);
-      cell.value = lbl;
-      cell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
-      cell.alignment = { vertical: 'middle', horizontal: align, indent: align === 'left' ? 1 : 0 };
-      for (let c = c1; c <= c2; c++) ws.getCell(volHdrRow, c).border = thinBorder;
-    });
-
-    const annNote =
-      volSummary.packerDepthFt !== null
-        ? `Above Pkr: ${volSummary.annulusAbovePackerBbl.toFixed(1)} · Below: ${volSummary.annulusBelowPackerBbl.toFixed(1)} bbl`
-        : 'Full Casing–Tubing Annulus';
-    const volRows: {
-      label: string;
-      bbl: number;
-      m3: number;
-      gal: number;
-      note: string;
-      highlight?: boolean;
-    }[] = [
-      {
-        label: 'Tubing Capacity',
-        bbl: volSummary.tubingCapacityBbl,
-        m3: volSummary.tubingCapacityM3,
-        gal: volSummary.tubingCapacityGal,
-        note: `0' → EOT ${Math.round(volSummary.eotFt).toLocaleString()}' MD`,
-      },
-      {
-        label: 'Annular Volume',
-        bbl: volSummary.annulusTotalBbl,
-        m3: volSummary.annulusTotalM3,
-        gal: volSummary.annulusTotalGal,
-        note: annNote,
-      },
-      {
-        label: `Below EOT → ${volSummary.bottomLabel}`,
-        bbl: volSummary.belowEotCapacityBbl,
-        m3: volSummary.belowEotCapacityM3,
-        gal: volSummary.belowEotCapacityGal,
-        note: `${Math.round(volSummary.eotFt).toLocaleString()}' → ${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD`,
-      },
-      {
-        label: 'Total Active Capacity (With String)',
-        bbl: volSummary.totalActiveCapacityBbl,
-        m3: volSummary.totalActiveCapacityM3,
-        gal: volSummary.totalActiveCapacityGal,
-        note: volSummary.effectiveBarrierTopFt !== null
-          ? `Barrier @ ${Math.round(volSummary.effectiveBarrierTopFt).toLocaleString()}' MD`
-          : `0' → ${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD`,
-        highlight: true,
-      },
-      {
-        label: 'Total Empty Hole Capacity (No String)',
-        bbl: volSummary.totalEmptyCapacityBbl,
-        m3: volSummary.totalEmptyCapacityM3,
-        gal: volSummary.totalEmptyCapacityGal,
-        note: `Steel Disp: ${volSummary.steelDisplacementBbl.toFixed(2)} bbl (${volSummary.steelDisplacementM3.toFixed(2)} m³)`,
-      },
-    ];
-
-    volRows.forEach((vr, idx) => {
-      cursorRow += 1;
-      const r = cursorRow;
-      ws.getRow(r).height = vr.highlight ? 20 : 18;
-      ws.mergeCells(r, 6, r, 8);
-      const fillArgb = vr.highlight
-        ? 'FFF0FDFA'
-        : idx % 2 === 0
-        ? 'FFFFFFFF'
-        : 'FFF8FAFC';
-
-      const lblCell = ws.getCell(r, 6);
-      lblCell.value = vr.label;
-      lblCell.font = {
-        name: 'Calibri',
-        size: 9.8,
-        bold: Boolean(vr.highlight),
-        color: { argb: vr.highlight ? 'FF0F766E' : 'FF0F172A' },
-      };
-      lblCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1, shrinkToFit: true };
-
-      const bblCell = ws.getCell(r, 9);
-      bblCell.value = Number(vr.bbl.toFixed(2));
-      bblCell.numFmt = '#,##0.00';
-      bblCell.font = {
-        name: 'Consolas',
-        size: 9.8,
-        bold: Boolean(vr.highlight),
-        color: { argb: vr.highlight ? 'FF0F766E' : 'FF0F172A' },
-      };
-      bblCell.alignment = { vertical: 'middle', horizontal: 'right' };
-
-      const m3Cell = ws.getCell(r, 10);
-      m3Cell.value = Number(vr.m3.toFixed(2));
-      m3Cell.numFmt = '#,##0.00';
-      m3Cell.font = { name: 'Consolas', size: 9.5, bold: Boolean(vr.highlight), color: { argb: 'FF334155' } };
-      m3Cell.alignment = { vertical: 'middle', horizontal: 'right' };
-
-      const galCell = ws.getCell(r, 11);
-      galCell.value = Math.round(vr.gal);
-      galCell.numFmt = '#,##0';
-      galCell.font = { name: 'Consolas', size: 9.5, bold: Boolean(vr.highlight), color: { argb: 'FF334155' } };
-      galCell.alignment = { vertical: 'middle', horizontal: 'right' };
-
-      const noteCell = ws.getCell(r, 12);
-      noteCell.value = vr.note;
-      noteCell.font = { name: 'Calibri', size: 9.0, color: { argb: 'FF475569' } };
-      noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1, shrinkToFit: true };
-
-      for (let c = 6; c <= 12; c++) {
-        const cell = ws.getCell(r, c);
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
-        cell.border = idx === volRows.length - 1 ? mediumBottomBorder : thinBorder;
-      }
-    });
-  }
-
   const autoTdTitle = `TD @ ${model.header.tdMdFt.toLocaleString()}' MD`;
   const autoTdSub = model.header.targetFormation?.trim()
     ? `${Math.round(trajectory.tdTvdFt).toLocaleString()}' TVD · Target: ${model.header.targetFormation.trim()}`
@@ -2497,6 +2349,229 @@ export async function buildWellboreWorkbookBuffer(
     rodLenTotalCell,
     srpPumpLenCell,
   });
+
+  // ============================================================================
+  // SECONDARY ENGINEERING DATA SHEET: WELLBORE VOLUMES (Halliburton 1029.4)
+  // ============================================================================
+  const volSummary = computeWellboreVolumes(model, 'pbtd');
+  if (volSummary.bottomMdFt > 0) {
+    const wsVol = workbook.addWorksheet('Wellbore Volumes', {
+      views: [{ showGridLines: true }],
+      pageSetup: {
+        paperSize: 9,
+        orientation: 'landscape',
+        fitToPage: true,
+        fitToWidth: 1,
+        fitToHeight: 1,
+      },
+    });
+    wsVol.columns = [
+      { width: 20 },
+      { width: 12 },
+      { width: 24 },
+      { width: 12 },
+      { width: 26 },
+      { width: 14 },
+      { width: 14 },
+      { width: 14 },
+      { width: 16 },
+    ];
+
+    wsVol.getRow(1).height = 26;
+    wsVol.mergeCells('A1:I1');
+    const vTitle = wsVol.getCell('A1');
+    vTitle.value = `WELLBORE CAPACITY & ANNULAR VOLUMES — WELL ${model.header.well || 'Untitled'} (0' → ${volSummary.bottomLabel} ${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD · HALLIBURTON 1029.4)`;
+    vTitle.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+    vTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+    vTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    wsVol.getRow(2).height = 19;
+    wsVol.mergeCells('A2:I2');
+    const vSub = wsVol.getCell('A2');
+    vSub.value = `Basis: Halliburton Red Book (bbl/ft = D² / 1029.4) · Target: ${volSummary.pbtdSource} (${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD)${volSummary.effectiveBarrierTopFt !== null ? ` · Shallowest Barrier @ ${Math.round(volSummary.effectiveBarrierTopFt).toLocaleString()}' MD` : ''}`;
+    vSub.font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF334155' } };
+    vSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    vSub.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    wsVol.getRow(4).height = 20;
+    wsVol.mergeCells('A4:C4');
+    wsVol.mergeCells('G4:I4');
+    const sumHeaders: [number, number, string, ExcelJS.Alignment['horizontal']][] = [
+      [1, 3, 'Fluid Region / Summary', 'left'],
+      [4, 4, 'bbl', 'right'],
+      [5, 5, 'm³', 'right'],
+      [6, 6, 'gal', 'right'],
+      [7, 9, 'Depth Interval / Engineering Notes', 'left'],
+    ];
+    sumHeaders.forEach(([c1, c2, lbl, align]) => {
+      const cell = wsVol.getCell(4, c1);
+      cell.value = lbl;
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      cell.alignment = { vertical: 'middle', horizontal: align, indent: align === 'left' ? 1 : 0 };
+      for (let c = c1; c <= c2; c++) wsVol.getCell(4, c).border = thinBorder;
+    });
+
+    const annNote =
+      volSummary.packerDepthFt !== null
+        ? `Above Packer @ ${Math.round(volSummary.packerDepthFt).toLocaleString()}': ${volSummary.annulusAbovePackerBbl.toFixed(2)} bbl · Below Packer: ${volSummary.annulusBelowPackerBbl.toFixed(2)} bbl`
+        : 'Full Casing–Tubing Annulus (No Packer)';
+    const summaryRows = [
+      {
+        label: 'Tubing Capacity',
+        bbl: volSummary.tubingCapacityBbl,
+        m3: volSummary.tubingCapacityM3,
+        gal: volSummary.tubingCapacityGal,
+        note: `0' → EOT ${Math.round(volSummary.eotFt).toLocaleString()}' MD`,
+      },
+      {
+        label: 'Annular Volume',
+        bbl: volSummary.annulusTotalBbl,
+        m3: volSummary.annulusTotalM3,
+        gal: volSummary.annulusTotalGal,
+        note: annNote,
+      },
+      {
+        label: `Below EOT → ${volSummary.bottomLabel}`,
+        bbl: volSummary.belowEotCapacityBbl,
+        m3: volSummary.belowEotCapacityM3,
+        gal: volSummary.belowEotCapacityGal,
+        note: `${Math.round(volSummary.eotFt).toLocaleString()}' → ${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD`,
+      },
+      {
+        label: 'Total Active Capacity (With String)',
+        bbl: volSummary.totalActiveCapacityBbl,
+        m3: volSummary.totalActiveCapacityM3,
+        gal: volSummary.totalActiveCapacityGal,
+        note: `0' → ${Math.round(volSummary.bottomMdFt).toLocaleString()}' MD`,
+        highlight: true,
+      },
+      {
+        label: 'Total Empty Hole Capacity (No String)',
+        bbl: volSummary.totalEmptyCapacityBbl,
+        m3: volSummary.totalEmptyCapacityM3,
+        gal: volSummary.totalEmptyCapacityGal,
+        note: `Steel Displacement: ${volSummary.steelDisplacementBbl.toFixed(2)} bbl (${volSummary.steelDisplacementM3.toFixed(2)} m³)`,
+      },
+    ];
+
+    summaryRows.forEach((vr, idx) => {
+      const r = 5 + idx;
+      wsVol.getRow(r).height = vr.highlight ? 21 : 19;
+      wsVol.mergeCells(r, 1, r, 3);
+      wsVol.mergeCells(r, 7, r, 9);
+      const fillArgb = vr.highlight ? 'FFF0FDFA' : idx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+
+      const lblCell = wsVol.getCell(r, 1);
+      lblCell.value = vr.label;
+      lblCell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: Boolean(vr.highlight),
+        color: { argb: vr.highlight ? 'FF0F766E' : 'FF0F172A' },
+      };
+      lblCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      const bblCell = wsVol.getCell(r, 4);
+      bblCell.value = Number(vr.bbl.toFixed(2));
+      bblCell.numFmt = '#,##0.00';
+      bblCell.font = {
+        name: 'Consolas',
+        size: 10,
+        bold: Boolean(vr.highlight),
+        color: { argb: vr.highlight ? 'FF0F766E' : 'FF0F172A' },
+      };
+      bblCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      const m3Cell = wsVol.getCell(r, 5);
+      m3Cell.value = Number(vr.m3.toFixed(2));
+      m3Cell.numFmt = '#,##0.00';
+      m3Cell.font = { name: 'Consolas', size: 9.8, bold: Boolean(vr.highlight), color: { argb: 'FF334155' } };
+      m3Cell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      const galCell = wsVol.getCell(r, 6);
+      galCell.value = Math.round(vr.gal);
+      galCell.numFmt = '#,##0';
+      galCell.font = { name: 'Consolas', size: 9.8, bold: Boolean(vr.highlight), color: { argb: 'FF334155' } };
+      galCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      const noteCell = wsVol.getCell(r, 7);
+      noteCell.value = vr.note;
+      noteCell.font = { name: 'Calibri', size: 9.5, color: { argb: 'FF475569' } };
+      noteCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      for (let c = 1; c <= 9; c++) {
+        const cell = wsVol.getCell(r, c);
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+        cell.border = idx === summaryRows.length - 1 ? mediumBottomBorder : thinBorder;
+      }
+    });
+
+    if (volSummary.intervals.length > 0) {
+      const ivHdrRow = 12;
+      wsVol.getRow(ivHdrRow - 1).height = 20;
+      wsVol.mergeCells(ivHdrRow - 1, 1, ivHdrRow - 1, 9);
+      const ivTitle = wsVol.getCell(ivHdrRow - 1, 1);
+      ivTitle.value = 'INTERVAL-BY-INTERVAL CAPACITY BREAKDOWN (SURFACE 0\' MD → TARGET BOTTOM)';
+      ivTitle.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F172A' } };
+      ivTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      ivTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      wsVol.getRow(ivHdrRow).height = 20;
+      const ivCols: [string, ExcelJS.Alignment['horizontal']][] = [
+        ['Depth Interval (ft MD)', 'left'],
+        ['Length (ft)', 'right'],
+        ['Outer Conduit', 'left'],
+        ['Well ID (in)', 'right'],
+        ['Inner String / Tool', 'left'],
+        ['Pipe OD / ID (in)', 'center'],
+        ['Tubing (bbl)', 'right'],
+        ['Annulus (bbl)', 'right'],
+        ['Below EOT / Active (bbl)', 'right'],
+      ];
+      ivCols.forEach(([lbl, align], idx) => {
+        const cell = wsVol.getCell(ivHdrRow, idx + 1);
+        cell.value = lbl;
+        cell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+        cell.alignment = { vertical: 'middle', horizontal: align, indent: align === 'left' ? 1 : 0 };
+        cell.border = thinBorder;
+      });
+
+      volSummary.intervals.forEach((iv, idx) => {
+        const r = ivHdrRow + 1 + idx;
+        wsVol.getRow(r).height = 18;
+        const fillArgb = idx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+        const vals: (string | number)[] = [
+          `${Math.round(iv.fromMdFt).toLocaleString()}' – ${Math.round(iv.toMdFt).toLocaleString()}'`,
+          Number(iv.lengthFt.toFixed(1)),
+          iv.conduitLabel,
+          Number(iv.wellIdIn.toFixed(3)),
+          iv.hasString ? iv.stringLabel : 'Open / Below String',
+          iv.hasString ? `${iv.pipeOdIn.toFixed(3)}" / ${iv.pipeIdIn.toFixed(3)}"` : '—',
+          Number(iv.tubingVolBbl.toFixed(2)),
+          Number(iv.annulusVolBbl.toFixed(2)),
+          Number(iv.totalActiveVolBbl.toFixed(2)),
+        ];
+        vals.forEach((v, ci) => {
+          const cell = wsVol.getCell(r, ci + 1);
+          cell.value = v;
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+          cell.border = thinBorder;
+          const isNum = typeof v === 'number';
+          cell.font = { name: isNum || ci === 0 || ci === 5 ? 'Consolas' : 'Calibri', size: 9.5, color: { argb: 'FF0F172A' } };
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: ci === 5 ? 'center' : isNum ? 'right' : 'left',
+            indent: isNum || ci === 5 ? 0 : 1,
+          };
+          if (ci === 1) cell.numFmt = '#,##0.0';
+          if (ci === 3) cell.numFmt = '0.000';
+          if (ci >= 6) cell.numFmt = '#,##0.00';
+        });
+      });
+    }
+  }
 
   const sheet1Idx = workbook.worksheets.indexOf(ws) + 1;
   const liveSketchIdx = wsLiveSketch ? workbook.worksheets.indexOf(wsLiveSketch) + 1 : -1;
