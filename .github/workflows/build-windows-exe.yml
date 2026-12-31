@@ -22,6 +22,12 @@ jobs:
       - name: Install project dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Generate WellCraft PNG icons from public/icon.svg
+        shell: bash
+        run: |
+          npm install --no-save @resvg/resvg-js
+          node -e 'const fs=require("fs"),{Resvg}=require("@resvg/resvg-js");const svg=fs.readFileSync("public/icon.svg","utf8");for(const [f,w] of [["public/pwa-512x512.png",512],["public/pwa-maskable-512x512.png",512],["public/pwa-192x192.png",192],["public/apple-touch-icon.png",180]]){fs.writeFileSync(f,new Resvg(svg,{fitTo:{mode:"width",value:w}}).render().asPng());}'
+
       - name: Build production web assets
         run: npm run build
 
@@ -31,14 +37,14 @@ jobs:
       - name: Strip unused runtime deps before packaging (smaller EXE)
         run: npm pkg delete dependencies
 
-      - name: Package Windows Installer & Portable EXE
+      - name: Package WellCraft Windows Installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npx electron-builder --win --config electron-builder.yml --publish never
 
-      - name: Upload Windows EXE Artifacts
+      - name: Upload WellCraft Windows Installer
         uses: actions/upload-artifact@v4
         with:
-          name: WBS-Design-Windows-EXE
+          name: WellCraft-Windows-Setup
           path: release/*.exe
           if-no-files-found: error
